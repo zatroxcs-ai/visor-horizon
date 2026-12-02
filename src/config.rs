@@ -30,6 +30,8 @@ pub struct Config {
     pub mirror_to_desktop: bool,
     /// Where the VR HUD floats: `view` (below the eyes), `wrist` (on the off-hand controller) or `off`.
     pub hud: HudMode,
+    /// The Minecraft client jar item icons are read from, when not found where the launcher keeps it.
+    pub minecraft_jar: Option<PathBuf>,
     /// The OpenXR loader to load, when not found next to the game or on PATH.
     pub openxr_loader: Option<PathBuf>,
 }
@@ -61,6 +63,7 @@ impl Default for Config {
             show_controllers: true,
             mirror_to_desktop: true,
             hud: HudMode::View,
+            minecraft_jar: None,
             openxr_loader: None,
         }
     }
@@ -154,6 +157,7 @@ pub fn parse(text: &str) -> Config {
                 }
             }
             "openxr_loader" if !value.is_empty() => config.openxr_loader = Some(value.into()),
+            "minecraft_jar" if !value.is_empty() => config.minecraft_jar = Some(value.into()),
             _ => {}
         }
     }

@@ -4,9 +4,10 @@
 //! The VR HUD: health, food, armour, air, the hotbar and the off hand, composed on the CPU into
 //! one small RGBA picture that the eyes show on a floating panel.
 //!
-//! Horizon's client API has no read of each hotbar slot, so the hotbar is learnt as it is used:
-//! the item in the main hand is the selected slot's, and an item that leaves the inventory leaves
-//! the hotbar. The selected slot itself is always exact.
+//! In single player the integrated server reads the exact inventory. On a remote server, where
+//! the client API has no read of each hotbar slot, the hotbar is learnt as it is used: the item in
+//! the main hand is the selected slot's, and an item that leaves the inventory leaves the hotbar.
+//! The selected slot itself is always exact.
 
 /// The panel's picture size in pixels.
 pub const WIDTH: u32 = 206;
@@ -46,6 +47,8 @@ pub struct Hud {
     pub hotbar: [Option<Shown>; 9],
     pub off_hand: Option<Shown>,
     icons: std::collections::HashMap<String, Icon>,
+    /// The whole inventory as the integrated server last read it (single player), and when.
+    server: Option<(std::time::Instant, Vec<(u32, Shown)>)>,
     /// Bumps whenever the picture changes.
     pub version: u64,
     picture: Vec<u8>,
@@ -60,6 +63,33 @@ impl Hud {
         }
     }
 
+    /// The local player's inventory slots as the integrated server holds them: exact hotbar
+    /// (slots 0 to 8) and off hand (40). Read while playing single player.
+    pub fn set_server_inventory(&mut self, slots: Vec<(u32, Shown)>) {
+        let mut hotbar: [Option<Shown>; 9] = Default::default();
+        let mut off = None;
+        for (slot, shown) in &slots {
+            match *slot {
+                0..=8 => hotbar[*slot as usize] = Some(shown.clone()),
+                40 => off = Some(shown.clone()),
+                _ => {}
+            }
+        }
+        if hotbar != self.hotbar || off != self.off_hand {
+            self.hotbar = hotbar;
+            self.off_hand = off;
+            self.dirty = true;
+        }
+        self.server = Some((std::time::Instant::now(), slots));
+    }
+
+    /// The server's read is recent enough to trust over what the client learnt.
+    fn server_fresh(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|(at, _)| at.elapsed().as_secs_f32() < 2.0)
+    }
+
     /// The local player's state this tick: the selected slot, both hands, and the ids of every
     /// item still in the main inventory (`None` when it could not be read).
     pub fn set_player(
@@ -70,6 +100,13 @@ impl Hud {
         inventory: Option<&[String]>,
     ) {
         let selected = selected.min(8);
+        if self.server_fresh() {
+            if selected != self.selected {
+                self.selected = selected;
+                self.dirty = true;
+            }
+            return;
+        }
         let mut hotbar = self.hotbar.clone();
         hotbar[selected] = main;
         if let Some(ids) = inventory {
@@ -416,6 +453,23 @@ mod tests {
         // Gone from the inventory: gone from the hotbar.
         hud.set_player(3, None, None, Some(&[]));
         assert_eq!(hud.hotbar[2], None);
+    }
+
+    #[test]
+    fn the_server_inventory_is_exact() {
+        let mut hud = Hud::default();
+        let shown = |id: &str| Shown {
+            id: id.into(),
+            count: 3,
+        };
+        hud.set_server_inventory(vec![(0, shown("a")), (8, shown("b")), (20, shown("c")), (40, shown("d"))]);
+        assert_eq!(hud.hotbar[0], Some(shown("a")));
+        assert_eq!(hud.hotbar[8], Some(shown("b")));
+        assert_eq!(hud.off_hand, Some(shown("d")));
+        // The client's guesses don't override it while it is fresh; the selection still moves.
+        hud.set_player(4, Some(shown("z")), None, Some(&[]));
+        assert_eq!(hud.hotbar[4], None);
+        assert_eq!(hud.selected, 4);
     }
 
     #[test]

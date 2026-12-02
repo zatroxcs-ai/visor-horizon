@@ -13,12 +13,13 @@
 mod config;
 mod hud;
 mod input;
+mod jar;
 mod math;
 mod vr;
 
 use mod_api::{
     CameraPoseEvent, ClientHost, ClientTickPreEvent, FlipFrameEvent, HealthHudEvent, Hooks,
-    MovementInputEvent, RenderFramePreEvent,
+    HostSide, LevelTickPostEvent, MovementInputEvent, RenderFramePreEvent,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -30,6 +31,10 @@ use vr::{HostAction, Vr};
 static STATE: Mutex<Option<Vr>> = Mutex::new(None);
 /// What the controllers asked of the game since the last client tick.
 static PENDING: Mutex<Vec<HostAction>> = Mutex::new(Vec::new());
+/// The local player, for the integrated server's inventory read.
+static LOCAL_PLAYER: Mutex<Option<u128>> = Mutex::new(None);
+/// The client jar item icons come from: opened once, `Some(None)` when none was found.
+static JAR: Mutex<Option<Option<jar::Jar>>> = Mutex::new(None);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -270,6 +275,35 @@ impl Hooks for Mod {
         read_player(host);
     }
 
+    /// Single player: the integrated server holds the exact inventory; read it for the HUD.
+    fn level_tick_post(&self, host: HostSide<'_>, _: &mut LevelTickPostEvent) {
+        let HostSide::Server(host) = host else {
+            return;
+        };
+        let Some(uuid) = *lock(&LOCAL_PLAYER) else {
+            return;
+        };
+        let Some(player) = host.player(uuid) else {
+            return;
+        };
+        let Some(slots) = player.inventory_slots(host) else {
+            return;
+        };
+        let slots: Vec<(u32, hud::Shown)> = slots
+            .into_iter()
+            .map(|(slot, stack)| {
+                (
+                    slot,
+                    hud::Shown {
+                        id: stack.item().id(host),
+                        count: stack.count(),
+                    },
+                )
+            })
+            .collect();
+        with_vr(|vr| vr.hud.set_server_inventory(slots));
+    }
+
     /// The game's health HUD numbers, for the VR HUD (Horizon still draws its own).
     fn health_hud(
         &self,
@@ -307,6 +341,7 @@ fn read_player(host: &mut dyn ClientHost) {
         return;
     };
     let host: &dyn ClientHost = host;
+    *lock(&LOCAL_PLAYER) = Some(player.uuid());
     let living = mod_api::LivingRef::new(player.entity());
     let selected = player.selected_slot(host).unwrap_or(0);
     let shown = |stack: mod_api::ItemStack| hud::Shown {
@@ -322,7 +357,28 @@ fn read_player(host: &mut dyn ClientHost) {
         vr.hud.set_player(selected, main, off, inventory.as_deref());
         vr.hud.missing_icons()
     });
+    if missing.is_empty() {
+        return;
+    }
+    let mut jar = lock(&JAR);
+    if jar.is_none() {
+        let configured = with_vr(|vr| vr.minecraft_jar());
+        let opened = jar::candidates(configured.as_deref())
+            .into_iter()
+            .filter(|path| path.is_file())
+            .find_map(|path| jar::Jar::open(&path).ok());
+        if opened.is_none() {
+            log("no Minecraft 26.3 client jar found for item icons; set minecraft_jar in config/visor.properties");
+        }
+        *jar = Some(opened);
+    }
     for id in missing {
+        if let Some(Some(jar)) = jar.as_mut()
+            && let Some(pixels) = jar::item_icon(jar, &id)
+        {
+            with_vr(|vr| vr.hud.set_icon(id, hud::Icon::Pixels(pixels)));
+            continue;
+        }
         let names = hud::icon_textures(&id);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let sprite = host.texture_sprites(&names).into_iter().flatten().next();

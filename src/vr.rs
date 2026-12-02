@@ -186,6 +186,10 @@ impl Vr {
         }
     }
 
+    pub fn minecraft_jar(&self) -> Option<std::path::PathBuf> {
+        self.config.minecraft_jar.clone()
+    }
+
     pub fn active(&self) -> bool {
         self.xr.as_ref().is_some_and(|x| x.running) && self.calibrated
     }

@@ -28,9 +28,13 @@ le launcher Horizon.
 - **Les menus ne s'affichent pas dans le casque** : l'API de mods d'Horizon ne donne pas encore
   accès à l'image de l'interface. Les menus (inventaire, pause, chat…) restent sur l'écran du PC ;
   le HUD VR est dessiné par le mod lui-même.
-- La barre d'objets du HUD VR se remplit au fur et à mesure : l'API client ne lit pas chaque case,
-  le mod apprend l'objet d'une case quand elle est sélectionnée (passe une fois sur les 9 cases).
-  Les icônes viennent des textures de ton jeu ; un objet sans texture trouvée a un carré coloré.
+- La barre d'objets du HUD VR est exacte en **solo** (lue sur le serveur intégré). Sur un serveur
+  distant, l'API client ne lit pas chaque case : le mod apprend l'objet d'une case quand elle est
+  sélectionnée. Les icônes viennent du jar de ton Minecraft 26.3 (option `minecraft_jar` si
+  introuvable).
+- **Objets au sol invisibles dans le casque** : les vues supplémentaires d'Horizon ne dessinent que
+  les entités de base, pas les objets lâchés (dessinés dans une autre passe).
+- **Inventaire** : Y (ou B gauche sur Index) ouvre l'inventaire, mais sur l'écran du PC seulement.
 - Pas de marche physique « roomscale » : on se déplace au stick, la tête ne fait que pencher.
 - La visée part des yeux du joueur dans la direction du contrôleur (pas de la main elle-même).
 - Pas de bras ni de mains modélisés, pas de ciel/nuages/particules dans les vues des yeux (limite
@@ -112,6 +116,7 @@ gauche sur Quest) pour aligner ta position.
 | `show_controllers` | `true` | dessiner les pointeurs |
 | `mirror_to_desktop` | `true` | la fenêtre PC montre la vue du casque |
 | `hud` | `view` | HUD VR : `view` (sous le regard), `wrist` (poignet gauche) ou `off` |
+| `minecraft_jar` | — | chemin de `26.3.jar` pour les icônes, si introuvable |
 | `openxr_loader` | — | chemin de `openxr_loader.dll` si introuvable |
 
 Le loader OpenXR est cherché à côté du jeu, dans le `PATH`, puis dans SteamVR.

@@ -271,7 +271,11 @@ impl Hooks for Mod {
     }
 
     /// The game's health HUD numbers, for the VR HUD (Horizon still draws its own).
-    fn health_hud(&self, _: &dyn ClientHost, event: &mut HealthHudEvent<'_>) {
+    fn health_hud(
+        &self,
+        _: &mut dyn ClientHost,
+        event: &mut HealthHudEvent<'_>,
+    ) -> Option<Vec<mod_api::client::hud_layout::GuiDraw>> {
         let inputs = &event.inputs;
         let vitals = hud::Vitals {
             health: inputs.health,
@@ -284,6 +288,8 @@ impl Hooks for Mod {
             under_water: inputs.under_water,
         };
         with_vr(|vr| vr.hud.set_vitals(vitals));
+        // Nothing replaced: Horizon draws its own rows on the desktop.
+        None
     }
 
     /// The left stick walks, at its tilt.
@@ -300,23 +306,18 @@ fn read_player(host: &mut dyn ClientHost) {
     let Some(player) = host.local_player() else {
         return;
     };
+    let host: &dyn ClientHost = host;
     let living = mod_api::LivingRef::new(player.entity());
-    let selected = host.player_selected_slot(player).unwrap_or(0);
-    let main = host
-        .living_hand_item(living, mod_api::Hand::Main)
-        .map(|stack| hud::Shown {
-            id: host.item_key_id(stack.item()),
-            count: stack.count(),
-        });
-    let off = host
-        .living_hand_item(living, mod_api::Hand::Off)
-        .map(|stack| hud::Shown {
-            id: host.item_key_id(stack.item()),
-            count: stack.count(),
-        });
-    let inventory: Option<Vec<String>> = host
-        .player_inventory(player)
-        .map(|stacks| stacks.iter().map(|s| host.item_key_id(s.item())).collect());
+    let selected = player.selected_slot(host).unwrap_or(0);
+    let shown = |stack: mod_api::ItemStack| hud::Shown {
+        id: stack.item().id(host),
+        count: stack.count(),
+    };
+    let main = living.hand_item(host, mod_api::Hand::Main).map(shown);
+    let off = living.hand_item(host, mod_api::Hand::Off).map(shown);
+    let inventory: Option<Vec<String>> = player
+        .inventory(host)
+        .map(|stacks| stacks.iter().map(|s| s.item().id(host)).collect());
     let missing = with_vr(|vr| {
         vr.hud.set_player(selected, main, off, inventory.as_deref());
         vr.hud.missing_icons()

@@ -1,0 +1,14 @@
+[package]
+name = "mod-visor"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+# The pinned SDK's API crate, fetched into .horizon/sdk/ by any `cargo horizon-mod` command (the
+# launcher builds against its own copy of the same build).
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+# OpenXR, loading the system's openxr_loader.dll at run time. Pin it with
+# `horizon-launcher native-lock .` before building.
+openxr = { version = "0.22", default-features = false, features = ["loaded"] }

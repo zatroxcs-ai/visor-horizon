@@ -1,0 +1,32 @@
+id = "visor"
+name = "Visor VR"
+version = "0.1.0"
+description = "VR for Horizon through OpenXR: a Rust port of the Visor VR core mod for Minecraft (stereo rendering, head tracking, motion controllers)."
+authors = ["ZTR94"]
+# A native mod: Rust in src/, compiled by the launcher against the game build [native] pins.
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.3"
+# The exact Horizon build this mod is made for (40 hex digits). Mixins tie a native mod to one
+# build: move it with `cargo horizon-mod update --horizon <build>` (see README.md).
+horizon = "0000000000000000000000000000000000000000"
+mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"
+
+# Each frame, ask the renderer for one world view per eye, from the headset's eye poses.
+[[native.mixin]]
+id = "world_views"
+target = "horizon_mod_render::render::world_views"
+kind = "HEAD"
+helper = "src/mixins/world_views.rs"
+bindings = [{ name = "views", ty = "&mut WorldViews<'_>", value = "&mut *views" }]
+
+# Each eye's picture is drawn: copy it into the OpenXR swapchain image (and draw the controllers).
+[[native.mixin]]
+id = "world_view_drawn"
+target = "horizon_mod_render::render::world_view_drawn"
+kind = "HEAD"
+helper = "src/mixins/world_view_drawn.rs"
+bindings = [{ name = "view", ty = "&mut WorldViewDrawn<'_>", value = "&mut *view" }]

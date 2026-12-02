@@ -94,6 +94,70 @@ hud=view
 #openxr_loader=C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\openxr_loader.dll
 ";
 
+/// The settings as `config/visor.properties` holds them, comments included.
+pub fn to_text(config: &Config) -> String {
+    let aim = |a: Aim| match a {
+        Aim::Controller => "controller",
+        Aim::Head => "head",
+    };
+    let hud = match config.hud {
+        HudMode::View => "view",
+        HudMode::Wrist => "wrist",
+        HudMode::Off => "off",
+    };
+    let mut text = format!(
+        "# Visor VR for Horizon. Also changed from the VR settings in the headset (menu button).\n\
+         # Degrees per snap turn (right stick). 0 = smooth turning.\n\
+         snap_turn_degrees={}\n\
+         # Degrees per second of smooth turning at full stick.\n\
+         smooth_turn_speed={}\n\
+         # Aim with: controller | head\n\
+         aim={}\n\
+         # Walk relative to: head | controller\n\
+         move_relative={}\n\
+         left_handed={}\n\
+         # Blocks per meter of real head movement.\n\
+         world_scale={}\n\
+         # Per-eye resolution scale (1.0 = headset's recommended size). Applies at the next start.\n\
+         resolution_scale={}\n\
+         # How far your head may lean away from the player, in blocks.\n\
+         max_lean={}\n\
+         show_controllers={}\n\
+         mirror_to_desktop={}\n\
+         # The VR HUD (health, food, hotbar): view | wrist | off\n\
+         hud={}\n",
+        config.snap_turn_degrees,
+        config.smooth_turn_speed,
+        aim(config.aim),
+        aim(config.move_relative),
+        config.left_handed,
+        config.world_scale,
+        config.resolution_scale,
+        config.max_lean,
+        config.show_controllers,
+        config.mirror_to_desktop,
+        hud,
+    );
+    if let Some(path) = &config.minecraft_jar {
+        text.push_str(&format!("minecraft_jar={}\n", path.display()));
+    }
+    if let Some(path) = &config.openxr_loader {
+        text.push_str(&format!("openxr_loader={}\n", path.display()));
+    }
+    text
+}
+
+/// Writes the settings back to `config/visor.properties`.
+pub fn save(config: &Config) {
+    let path = path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(error) = std::fs::write(&path, to_text(config)) {
+        crate::log(&format!("could not save {}: {error}", path.display()));
+    }
+}
+
 pub fn path() -> PathBuf {
     std::env::current_dir()
         .unwrap_or_default()
@@ -166,6 +230,20 @@ pub fn parse(text: &str) -> Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_settings_read_back() {
+        let mut config = super::Config::default();
+        config.snap_turn_degrees = 45.0;
+        config.aim = super::Aim::Head;
+        config.hud = super::HudMode::Wrist;
+        config.left_handed = true;
+        let read = super::parse(&super::to_text(&config));
+        assert_eq!(read.snap_turn_degrees, 45.0);
+        assert_eq!(read.aim, super::Aim::Head);
+        assert_eq!(read.hud, super::HudMode::Wrist);
+        assert!(read.left_handed);
+    }
+
     #[test]
     fn the_template_reads_as_the_defaults() {
         let read = super::parse(super::TEMPLATE);

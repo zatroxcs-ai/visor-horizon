@@ -21,10 +21,16 @@ le launcher Horizon.
   la case sélectionnée et les quantités, main secondaire. Panneau flottant sous le regard (il suit
   la tête quand on tourne) ou au poignet gauche (`hud=wrist`).
 - **Inventaire VR** (solo) : approche la main gauche de ta tête (ou appuie sur Y) et l'inventaire
-  apparaît en flottant devant toi : armure, main secondaire, 27 cases et barre d'objets. Pointe
-  avec la main droite (rayon laser), gâchette pour prendre un objet, gâchette sur une autre case
-  pour l'y poser (échange). Même geste pour le refermer. En multijoueur, le geste ouvre
-  l'inventaire du jeu.
+  apparaît en flottant devant toi : armure, main secondaire, 27 cases, barre d'objets et **craft
+  2x2**. Main droite (rayon laser) :
+  - **grip** : attrape l'objet visé, relâche le grip sur une autre case pour l'y poser (échange) ;
+  - **gâchette** : prend l'objet, puis gâchette sur une autre case pour le poser ;
+  - **craft** : pose des objets dans les 4 cases de craft (chaque case prend un objet de la case
+    d'inventaire d'où il vient), puis gâchette ou grip sur le résultat pour fabriquer.
+  Même geste (ou Y) pour refermer. En multijoueur, le geste ouvre l'inventaire du jeu.
+- **Menu VR** (bouton menu gauche, appui court) : Reprendre, Inventaire, **Paramètres VR**
+  (rotation, vitesse, visée, marche, main, HUD, échelle, pointeurs, miroir : changés dans le casque
+  et sauvegardés), Recentrer, et Menu du jeu (options, sauvegarder et quitter).
 - **Menus flottants** : pause, options, coffres, établi, four, chat… flottent devant toi, sans le
   monde derrière. La manette principale sert de souris : tu pointes (rayon laser), gâchette =
   clic gauche, gâchette secondaire = clic droit, stick droit haut/bas = défiler.
@@ -118,7 +124,7 @@ gauche sur Quest) pour aligner ta position.
 | Lâcher l'objet | X | A gauche | — |
 | Changer de main | clic stick droit | clic stick droit | — |
 | Objet suivant / précédent | grip droit / gauche | grip droit / gauche | grip droit / gauche |
-| Pause / retour (Échap) | menu gauche (appui court) | pression pavé gauche | menu gauche |
+| Menu VR / retour d'un menu | menu gauche (appui court) | pression pavé gauche | menu gauche |
 | Recentrer | menu gauche (appui long) | pression pavé gauche (long) | menu gauche (long) |
 | *Dans un menu* : cliquer | gâchette droite / gauche | gâchettes | gâchettes |
 | *Dans un menu* : défiler | stick droit haut/bas | stick droit | pavé droit |

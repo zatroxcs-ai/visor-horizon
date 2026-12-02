@@ -349,4 +349,16 @@ mod tests {
         assert!(names.len() > 500, "{}", names.len());
         assert!(failed.is_empty(), "{} of {} failed, e.g. {:?}", failed.len(), names.len(), &failed[..failed.len().min(5)]);
     }
+
+    /// Minecraft's font sheet loads from the installed jar.
+    #[test]
+    fn the_font_loads_from_the_installed_jar() {
+        let Some(path) = super::candidates(None).into_iter().find(|p| p.is_file()) else {
+            return;
+        };
+        let mut jar = super::Jar::open(&path).expect("jar opens");
+        let bytes = jar.read("assets/minecraft/textures/font/ascii.png").expect("font sheet");
+        let (w, h, rgba) = super::decode_png(&bytes).expect("decodes");
+        assert!(crate::hud::Font::from_sheet(w, h, &rgba).is_some());
+    }
 }

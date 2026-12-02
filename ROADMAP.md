@@ -9,13 +9,13 @@ Objectif : la parité avec Visor, c'est-à-dire tout Minecraft jouable dans le c
 - HUD VR : cœurs, armure, faim, air, barre d'objets exacte en solo, icônes du jar
 - Avertissements de réglages (`VSYNC`, `FPS`, `DIST`)
 - Menus du jeu flottants (capture de l'interface seule + manette comme souris), pause au bouton menu
-- Inventaire VR natif (solo) : geste main vers la tête, pointer/prendre/poser, rayon laser
+- Inventaire VR natif (solo) : geste main vers la tête, grip/gâchette pour déplacer, craft 2x2, rayon laser
+- Menu VR (bouton menu) avec paramètres VR modifiables dans le casque
 
 ## Faisable dans le mod
 
 | Fonction | Comment | Limite |
 |---|---|---|
-| **Paramètres VR en jeu** | Les options de `visor.properties` exposées dans les réglages de mods d'Horizon (visibles dans le casque une fois les menus en VR) | — |
 | **Fissures quand un bloc se casse** | Hook `block_break_progress_update` + textures `destroy_stage_0..9` du jar, dessinées sur le bloc dans chaque œil | — |
 | **Objet tenu dans la main** | L'icône de l'objet tenu dessinée à la place de la manette | Plat, pas en 3D |
 | **Objets au sol** | Icônes flottantes à leur position, lue sur le serveur intégré | Solo seulement (ou correctif Horizon, voir plus bas) |

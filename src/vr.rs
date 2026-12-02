@@ -16,7 +16,8 @@
 //!    and the frame ends with the projection layer.
 
 use crate::config::{Aim, Config, HudMode};
-use crate::hud::Hud;
+use crate::hud::{CRAFT_RESULT, Hud, Shown};
+use crate::ui;
 use crate::input::{Actions, Button, InputFrame};
 use crate::math::{self, V3};
 use openxr as xr;
@@ -115,8 +116,23 @@ struct Inventory {
     hover: Option<u32>,
     /// The slot picked up, waiting for where it goes.
     selected: Option<u32>,
+    /// It was picked up with the grip: it goes where the grip lets go.
+    dragging: bool,
     /// What its picture was last drawn from: hover, selection, inventory and icons.
     drawn: Option<(Option<u32>, Option<u32>, u64, u64)>,
+    pixels: Arc<Vec<u8>>,
+    version: u64,
+}
+
+/// The VR start menu, fixed in tracking space while open.
+struct Start {
+    page: ui::Page,
+    hover: Option<usize>,
+    center: V3,
+    right: V3,
+    up: V3,
+    width: f32,
+    drawn: Option<(ui::Page, Option<usize>, u64)>,
     pixels: Arc<Vec<u8>>,
     version: u64,
 }
@@ -194,6 +210,15 @@ pub struct Vr {
     menu: Option<Menu>,
     menu_version: u64,
     inventory: Option<Inventory>,
+    start: Option<Start>,
+    /// Bumps whenever a setting changes, to draw the settings again.
+    config_version: u64,
+    /// The 2x2 crafting grid: which inventory slot each cell takes from.
+    craft: [Option<u32>; 4],
+    /// What the grid makes, as the integrated server matched it.
+    craft_result: Option<Shown>,
+    /// Crafts asked for and not made yet.
+    craft_requests: u32,
     /// Inventory swaps the integrated server should make: (from slot, to slot).
     swaps: Vec<(u32, u32)>,
     /// The off hand left the head since the gesture last fired.
@@ -240,6 +265,11 @@ impl Vr {
             menu: None,
             menu_version: 0,
             inventory: None,
+            start: None,
+            config_version: 0,
+            craft: [None; 4],
+            craft_result: None,
+            craft_requests: 0,
             swaps: Vec::new(),
             gesture_armed: true,
             pointer_distance: None,
@@ -765,11 +795,42 @@ impl Vr {
             }
             return panels;
         }
+        if let Some(start) = self.start.as_mut() {
+            let key = (start.page, start.hover, self.config_version);
+            if start.drawn != Some(key) {
+                start.drawn = Some(key);
+                start.pixels = Arc::new(ui::picture(start.page, start.hover, &self.config));
+                start.version += 1;
+            }
+        }
+        if let Some(start) = self.start.as_ref() {
+            let h = ui::height(start.page);
+            let height = start.width * h as f32 / ui::WIDTH as f32;
+            panels.push(Panel {
+                key: if start.page == ui::Page::Main { "start" } else { "settings" },
+                width: ui::WIDTH,
+                height: h,
+                version: start.version,
+                pixels: start.pixels.clone(),
+                vertices: self.quad(start.center, start.right, start.up, start.width, height, camera, vanilla.eye),
+            });
+        }
         if let Some(inv) = self.inventory.as_mut() {
-            let key = (inv.hover, inv.selected, self.hud.inventory_version, self.hud.version);
+            let craft_key = (self.craft, self.craft_result.clone());
+            let key = (
+                inv.hover,
+                inv.selected,
+                self.hud.inventory_version,
+                self.hud.version ^ hash_craft(&craft_key),
+            );
             if inv.drawn != Some(key) {
                 inv.drawn = Some(key);
-                inv.pixels = Arc::new(self.hud.inventory_picture(inv.hover, inv.selected));
+                inv.pixels = Arc::new(self.hud.inventory_picture(
+                    inv.hover,
+                    inv.selected,
+                    self.craft,
+                    self.craft_result.as_ref(),
+                ));
                 inv.version += 1;
             }
         }
@@ -838,6 +899,7 @@ impl Vr {
     pub fn set_menu_open(&mut self, open: bool) {
         if open {
             self.inventory = None;
+            self.start = None;
         }
         if open == self.menu.is_some() {
             return;
@@ -936,6 +998,7 @@ impl Vr {
 
     /// Opens or closes the VR inventory: the mod's own panel in single player, else the game's.
     fn toggle_inventory(&mut self, actions: &mut Vec<HostAction>) {
+        self.start = None;
         if self.inventory.take().is_some() {
             return;
         }
@@ -961,14 +1024,17 @@ impl Vr {
             width: 0.62,
             hover: None,
             selected: None,
+            dragging: false,
             drawn: None,
             pixels: Arc::new(Vec::new()),
             version: 0,
         });
     }
 
-    /// The main hand points and clicks in the VR inventory.
-    fn inventory_controls(&mut self, clicked: bool) {
+    /// The main hand in the VR inventory: the trigger picks a stack and puts it down; the grip
+    /// holds it while it is carried and lets go of it on another slot. Dropped on a crafting cell,
+    /// a slot's item becomes that cell's; the result crafts.
+    fn inventory_controls(&mut self, click: bool, grip_down: bool, grip_up: bool) {
         let Some(inv) = self.inventory.as_ref() else {
             return;
         };
@@ -976,36 +1042,191 @@ impl Vr {
         let hit = self.ray_on_panel(inv.center, inv.right, inv.up, inv.width, height);
         self.pointer_distance = hit.map(|(_, t)| t);
         let hover = hit.and_then(|([u, v], _)| crate::hud::inventory_slot_at(u, v));
-        let slots: Vec<(u32, String)> = self
+        let occupied: Vec<u32> = self
             .hud
             .inventory()
-            .map(|s| s.iter().map(|(n, shown)| (*n, shown.id.clone())).collect())
+            .map(|s| s.iter().map(|(n, _)| *n).collect())
             .unwrap_or_default();
-        let id_at = |slot: u32| slots.iter().find(|(n, _)| *n == slot).map(|(_, id)| id.clone());
+        let has_item = |slot: u32, craft: &[Option<u32>; 4], result: bool| match slot {
+            CRAFT_RESULT => result,
+            100..=103 => craft[(slot - 100) as usize].is_some(),
+            _ => occupied.contains(&slot),
+        };
+        let result = self.craft_result.is_some();
+        let craft = self.craft;
         let Some(inv) = self.inventory.as_mut() else {
             return;
         };
         inv.hover = hover;
-        if !clicked {
-            return;
+        let mut drop = None;
+        let mut make = false;
+        if click {
+            match (inv.selected, hover) {
+                (None, Some(CRAFT_RESULT)) => make = result,
+                (None, Some(t)) if has_item(t, &craft, result) => {
+                    inv.selected = Some(t);
+                    inv.dragging = false;
+                }
+                (Some(f), Some(t)) if f != t => {
+                    drop = Some((f, t));
+                    inv.selected = None;
+                }
+                (Some(_), _) => inv.selected = None,
+                _ => {}
+            }
         }
-        let Some(target) = hover else {
-            return;
+        if grip_down {
+            match hover {
+                Some(CRAFT_RESULT) => make = result,
+                Some(t) if has_item(t, &craft, result) => {
+                    inv.selected = Some(t);
+                    inv.dragging = true;
+                }
+                _ => {}
+            }
+        }
+        if grip_up && inv.dragging {
+            if let (Some(f), Some(t)) = (inv.selected, hover)
+                && f != t
+            {
+                drop = Some((f, t));
+            } else if let (Some(f @ 100..=103), None) = (inv.selected, hover) {
+                // A crafting cell's item carried off the panel: the cell empties.
+                drop = Some((f, f));
+            }
+            inv.selected = None;
+            inv.dragging = false;
+        }
+        if make {
+            self.craft_requests += 1;
+        }
+        if let Some((from, to)) = drop {
+            self.drop_item(from, to);
+        }
+    }
+
+    /// What carrying the item of `from` onto `to` does.
+    fn drop_item(&mut self, from: u32, to: u32) {
+        let id_at = |slot: u32| {
+            self.hud
+                .inventory()
+                .and_then(|s| s.iter().find(|(n, _)| *n == slot))
+                .map(|(_, shown)| shown.id.clone())
         };
-        match inv.selected {
-            None => {
-                if id_at(target).is_some() {
-                    inv.selected = Some(target);
+        match (from, to) {
+            // Onto a crafting cell: the cell takes from that slot.
+            (0..=40, 100..=103) => self.craft[(to - 100) as usize] = Some(from),
+            // A cell's item moved to another cell, or carried away.
+            (100..=103, 100..=103) => {
+                let taken = self.craft[(from - 100) as usize].take();
+                if from != to {
+                    self.craft[(to - 100) as usize] = taken;
                 }
             }
-            Some(from) if from == target => inv.selected = None,
-            Some(from) => {
+            (100..=103, _) => self.craft[(from - 100) as usize] = None,
+            (0..=40, 0..=40) => {
                 // Both ways must fit: armour slots take only their own piece.
-                let carried_fits = id_at(from).is_none_or(|id| crate::hud::fits_slot(&id, target));
-                let back_fits = id_at(target).is_none_or(|id| crate::hud::fits_slot(&id, from));
+                let carried_fits = id_at(from).is_none_or(|id| crate::hud::fits_slot(&id, to));
+                let back_fits = id_at(to).is_none_or(|id| crate::hud::fits_slot(&id, from));
                 if carried_fits && back_fits {
-                    self.swaps.push((from, target));
-                    inv.selected = None;
+                    self.swaps.push((from, to));
+                    // Crafting cells follow their items.
+                    for cell in &mut self.craft {
+                        if *cell == Some(from) {
+                            *cell = Some(to);
+                        } else if *cell == Some(to) {
+                            *cell = Some(from);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Crafting, for the integrated server -------------------------------------------------
+
+    /// Which inventory slot each crafting cell takes from.
+    pub fn craft_cells(&self) -> [Option<u32>; 4] {
+        self.craft
+    }
+
+    /// The server's match: what the grid makes, and cells whose slot emptied.
+    pub fn set_craft_result(&mut self, result: Option<Shown>, emptied: &[usize]) {
+        for &cell in emptied {
+            self.craft[cell] = None;
+        }
+        self.craft_result = result;
+    }
+
+    pub fn take_craft_requests(&mut self) -> u32 {
+        std::mem::take(&mut self.craft_requests)
+    }
+
+    // ---- The start menu ----------------------------------------------------------------------
+
+    fn open_start(&mut self) {
+        self.inventory = None;
+        let Some((head, q)) = self.last_head else {
+            return;
+        };
+        let facing = math::rotate(q, [0.0, 0.0, -1.0]);
+        let a = (-facing[0]).atan2(-facing[2]);
+        let forward = [-a.sin(), 0.0, -a.cos()];
+        let tilt = 10f32.to_radians();
+        self.start = Some(Start {
+            page: ui::Page::Main,
+            hover: None,
+            center: math::add(math::add(head, math::scale(forward, 0.6)), [0.0, -0.1, 0.0]),
+            right: [a.cos(), 0.0, -a.sin()],
+            up: math::add(math::scale([0.0, 1.0, 0.0], tilt.cos()), math::scale(forward, tilt.sin())),
+            width: 0.5,
+            drawn: None,
+            pixels: Arc::new(Vec::new()),
+            version: 0,
+        });
+    }
+
+    pub fn start_open(&self) -> bool {
+        self.start.is_some()
+    }
+
+    fn start_controls(&mut self, click: bool, actions: &mut Vec<HostAction>) {
+        let Some(start) = self.start.as_ref() else {
+            return;
+        };
+        let height = start.width * ui::height(start.page) as f32 / ui::WIDTH as f32;
+        let hit = self.ray_on_panel(start.center, start.right, start.up, start.width, height);
+        self.pointer_distance = hit.map(|(_, t)| t);
+        let page = start.page;
+        let hover = hit.and_then(|([u, v], _)| ui::row_at(page, u, v));
+        if let Some(start) = self.start.as_mut() {
+            start.hover = hover;
+        }
+        let (true, Some(row)) = (click, hover) else {
+            return;
+        };
+        match ui::rows(page)[row] {
+            ui::Action::Resume => self.start = None,
+            ui::Action::Inventory => self.toggle_inventory(actions),
+            ui::Action::OpenSettings | ui::Action::Back => {
+                if let Some(start) = self.start.as_mut() {
+                    start.page = if page == ui::Page::Main { ui::Page::Settings } else { ui::Page::Main };
+                    start.hover = None;
+                }
+            }
+            ui::Action::Recenter => {
+                self.recenter = true;
+                self.start = None;
+            }
+            ui::Action::GameMenu => {
+                self.start = None;
+                actions.push(HostAction::Window(crate::win::Input::Escape));
+            }
+            setting => {
+                if ui::cycle(setting, &mut self.config) {
+                    crate::config::save(&self.config);
+                    self.config_version += 1;
                 }
             }
         }
@@ -1084,7 +1305,11 @@ impl Vr {
             }
         } else if previous.held(Button::Recenter) {
             if !self.recentred_this_press {
-                actions_first.push(HostAction::Window(crate::win::Input::Escape));
+                if self.menu.is_some() {
+                    actions_first.push(HostAction::Window(crate::win::Input::Escape));
+                } else if self.start.take().is_none() {
+                    self.open_start();
+                }
             }
             self.menu_button_since = None;
             self.recentred_this_press = false;
@@ -1118,10 +1343,16 @@ impl Vr {
         if gesture || pressed(Button::Inventory) {
             self.toggle_inventory(&mut actions);
         }
-        let inventory_open = self.inventory.is_some();
-        if inventory_open {
-            self.inventory_controls(pressed(Button::Attack));
+        let grip_down = pressed(Button::HotbarNext);
+        let grip_up = !input.held(Button::HotbarNext) && previous.held(Button::HotbarNext);
+        if self.start.is_some() {
+            self.start_controls(pressed(Button::Attack) || grip_down, &mut actions);
         }
+        if self.inventory.is_some() {
+            self.inventory_controls(pressed(Button::Attack), grip_down, grip_up);
+        }
+        // The panels take the triggers and grips while open.
+        let inventory_open = self.inventory.is_some() || self.start.is_some();
 
         // Turning.
         let turn = input.turn_stick[0];
@@ -1205,7 +1436,9 @@ impl Vr {
                 _ => {}
             }
         }
-        let step = if pressed(Button::HotbarNext) {
+        let step = if inventory_open {
+            0
+        } else if pressed(Button::HotbarNext) {
             1
         } else if pressed(Button::HotbarPrev) {
             8
@@ -1444,6 +1677,18 @@ fn create(device: usize, queue: usize, config: &Config) -> Result<Xr, String> {
         actions,
         running: false,
     })
+}
+
+/// A number that changes with the crafting grid and its result, for redrawing.
+fn hash_craft(craft: &([Option<u32>; 4], Option<Shown>)) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    craft.0.hash(&mut h);
+    if let Some(shown) = &craft.1 {
+        shown.id.hash(&mut h);
+        shown.count.hash(&mut h);
+    }
+    h.finish() | 1
 }
 
 /// A small arrow cursor with its tip at (`x`, `y`), into RGBA rows.

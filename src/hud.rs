@@ -14,13 +14,29 @@ pub const WIDTH: u32 = 206;
 pub const HEIGHT: u32 = 46;
 
 /// The VR inventory's picture size in pixels.
-pub const INVENTORY_WIDTH: u32 = 228;
+pub const INVENTORY_WIDTH: u32 = 320;
 pub const INVENTORY_HEIGHT: u32 = 120;
 
+/// The VR inventory's 2x2 crafting cells and its result, numbered past the inventory's slots.
+pub const CRAFT_CELLS: [u32; 4] = [100, 101, 102, 103];
+pub const CRAFT_RESULT: u32 = 110;
+
 /// The VR inventory's slots: the inventory's slot numbers (0..8 hotbar, 9..35 main, 36..39 feet
-/// to head, 40 off hand) and each slot frame's top-left pixel (22x22).
+/// to head, 40 off hand), the crafting cells and result, and each slot frame's top-left pixel
+/// (22x22).
 pub fn inventory_layout() -> Vec<(u32, i32, i32)> {
-    let mut slots = vec![(39, 2, 2), (38, 2, 24), (37, 2, 46), (36, 2, 68), (40, 2, 96)];
+    let mut slots = vec![
+        (39, 2, 2),
+        (38, 2, 24),
+        (37, 2, 46),
+        (36, 2, 68),
+        (40, 2, 96),
+        (100, 236, 13),
+        (101, 258, 13),
+        (102, 236, 35),
+        (103, 258, 35),
+        (110, 296, 24),
+    ];
     for row in 0..3 {
         for col in 0..9 {
             slots.push((9 + row * 9 + col, 28 + col as i32 * 22, 2 + row as i32 * 22));
@@ -139,12 +155,45 @@ impl Hud {
             .map(|(_, slots)| slots.as_slice())
     }
 
-    /// The VR inventory's picture: `hover` and `selected` slots framed.
-    pub fn inventory_picture(&self, hover: Option<u32>, selected: Option<u32>) -> Vec<u8> {
+    /// The VR inventory's picture: `hover` and `selected` slots framed, the crafting cells
+    /// showing the inventory slots they take from (`craft`) and `result` what they make.
+    pub fn inventory_picture(
+        &self,
+        hover: Option<u32>,
+        selected: Option<u32>,
+        craft: [Option<u32>; 4],
+        result: Option<&Shown>,
+    ) -> Vec<u8> {
         let mut c = Canvas::new(INVENTORY_WIDTH, INVENTORY_HEIGHT);
         c.fill(0, 0, INVENTORY_WIDTH as i32, INVENTORY_HEIGHT as i32, [18, 18, 24, 215]);
         let slots = self.inventory().unwrap_or(&[]);
+        c.text(236, 60, "Craft", [200, 200, 200, 255]);
+        // The arrow from the grid to its result.
+        c.fill(282, 34, 10, 2, [200, 200, 200, 255]);
+        c.fill(289, 31, 2, 8, [200, 200, 200, 255]);
         for (slot, x, y) in inventory_layout() {
+            if slot >= 100 {
+                let edge = if hover == Some(slot) || selected == Some(slot) {
+                    [255, 255, 255, 255]
+                } else {
+                    [110, 110, 110, 220]
+                };
+                c.slot_framed(x, y, edge, hover == Some(slot));
+                let shown = if slot == CRAFT_RESULT {
+                    result.cloned()
+                } else {
+                    craft[(slot - 100) as usize]
+                        .and_then(|from| slots.iter().find(|(s, _)| *s == from))
+                        .map(|(_, s)| Shown {
+                            id: s.id.clone(),
+                            count: 1,
+                        })
+                };
+                if let Some(shown) = shown {
+                    self.item(&mut c, x + 3, y + 3, &shown);
+                }
+                continue;
+            }
             let edge = if selected == Some(slot) {
                 [255, 210, 60, 255]
             } else if hover == Some(slot) {
@@ -441,14 +490,113 @@ fn letter(c: u8) -> Option<[&'static str; 5]> {
     })
 }
 
-struct Canvas {
+/// Minecraft's own font (`font/ascii.png` from the client jar): each printable ASCII glyph's
+/// 8x8 coverage and width.
+pub struct Font {
+    glyphs: Vec<([bool; 64], u8)>,
+}
+
+static FONT: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
+
+impl Font {
+    /// The 128x128 sheet, 16 glyphs a row, as RGBA8.
+    pub fn from_sheet(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
+        if width != 128 || height != 128 || rgba.len() != 128 * 128 * 4 {
+            return None;
+        }
+        let mut glyphs = Vec::with_capacity(128);
+        for code in 0..128usize {
+            let (gx, gy) = ((code % 16) * 8, (code / 16) * 8);
+            let mut bits = [false; 64];
+            let mut width = 0u8;
+            for y in 0..8 {
+                for x in 0..8 {
+                    let i = ((gy + y) * 128 + gx + x) * 4;
+                    if rgba[i + 3] > 127 {
+                        bits[y * 8 + x] = true;
+                        width = width.max(x as u8 + 1);
+                    }
+                }
+            }
+            if code == b' ' as usize {
+                width = 3;
+            }
+            glyphs.push((bits, width));
+        }
+        Some(Self { glyphs })
+    }
+}
+
+pub fn set_font(font: Font) {
+    let _ = FONT.set(font);
+}
+
+/// A letter with its accent dropped: the ASCII sheet has none.
+fn plain(c: char) -> char {
+    match c {
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'É' | 'È' | 'Ê' => 'E',
+        'à' | 'â' | 'ä' => 'a',
+        'À' | 'Â' => 'A',
+        'ù' | 'û' | 'ü' => 'u',
+        'ô' | 'ö' => 'o',
+        'î' | 'ï' => 'i',
+        'ç' => 'c',
+        'Ç' => 'C',
+        c => c,
+    }
+}
+
+/// A picture to draw the HUD and the VR menus on.
+pub(crate) struct Canvas {
     width: u32,
     height: u32,
-    pixels: Vec<u8>,
+    pub(crate) pixels: Vec<u8>,
 }
 
 impl Canvas {
-    fn new(width: u32, height: u32) -> Self {
+    /// How wide `text` is in pixels, in Minecraft's font.
+    pub(crate) fn text_width(text: &str) -> i32 {
+        let Some(font) = FONT.get() else {
+            return text.chars().count() as i32 * 4;
+        };
+        text.chars()
+            .map(|c| {
+                let code = plain(c) as usize;
+                font.glyphs.get(code).map_or(4, |(_, w)| *w as i32 + 1)
+            })
+            .sum()
+    }
+
+    /// `text` in Minecraft's font with its shadow, top-left at (`x`, `y`). Without the font
+    /// (no client jar), upper-case words in the small built-in letters.
+    pub(crate) fn text(&mut self, x: i32, y: i32, text: &str, rgba: [u8; 4]) {
+        let Some(font) = FONT.get() else {
+            self.word(x, y + 1, &text.to_uppercase(), rgba);
+            return;
+        };
+        let shadow = [rgba[0] / 4, rgba[1] / 4, rgba[2] / 4, rgba[3]];
+        let mut at = x;
+        for c in text.chars() {
+            let Some((bits, width)) = font.glyphs.get(plain(c) as usize) else {
+                at += 4;
+                continue;
+            };
+            for (pass, color, dx) in [(0, shadow, 1), (1, rgba, 0)] {
+                let _ = pass;
+                for gy in 0..8 {
+                    for gx in 0..8 {
+                        if bits[gy * 8 + gx] {
+                            self.put(at + gx as i32 + dx, y + gy as i32 + dx, color);
+                        }
+                    }
+                }
+            }
+            at += *width as i32 + 1;
+        }
+    }
+
+    pub(crate) fn new(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
@@ -470,7 +618,7 @@ impl Canvas {
         self.pixels[i + 3] = (a + below * (255 - a) / 255).min(255) as u8;
     }
 
-    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+    pub(crate) fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
         for dy in 0..h {
             for dx in 0..w {
                 self.put(x + dx, y + dy, rgba);
@@ -510,7 +658,7 @@ impl Canvas {
     }
 
     /// A slot's frame, 22x22, in `edge`'s colour (doubled when `bold`).
-    fn slot_framed(&mut self, x: i32, y: i32, edge: [u8; 4], bold: bool) {
+    pub(crate) fn slot_framed(&mut self, x: i32, y: i32, edge: [u8; 4], bold: bool) {
         self.fill(x, y, 22, 22, [0, 0, 0, 150]);
         self.fill(x, y, 22, 1, edge);
         self.fill(x, y + 21, 22, 1, edge);
@@ -609,7 +757,7 @@ mod tests {
     #[test]
     fn inventory_slots_are_found_where_drawn() {
         let layout = inventory_layout();
-        assert_eq!(layout.len(), 41);
+        assert_eq!(layout.len(), 46);
         for (slot, x, y) in layout {
             let u = (x as f32 + 11.0) / INVENTORY_WIDTH as f32;
             let v = (y as f32 + 11.0) / INVENTORY_HEIGHT as f32;
@@ -620,7 +768,7 @@ mod tests {
         assert!(fits_slot("minecraft:dirt", 12));
         let hud = Hud::default();
         assert_eq!(
-            hud.inventory_picture(Some(3), None).len(),
+            hud.inventory_picture(Some(3), None, [Some(4), None, None, None], None).len(),
             (INVENTORY_WIDTH * INVENTORY_HEIGHT * 4) as usize
         );
     }

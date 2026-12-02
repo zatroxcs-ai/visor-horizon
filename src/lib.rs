@@ -15,6 +15,7 @@ mod hud;
 mod input;
 mod jar;
 mod math;
+mod ui;
 mod vr;
 mod win;
 
@@ -321,6 +322,7 @@ impl Hooks for Mod {
                 let _ = player.set_inventory_slot(host, from, there);
             }
         }
+        craft(host, player);
         let Some(slots) = player.inventory_slots(host) else {
             return;
         };
@@ -405,11 +407,12 @@ fn read_player(host: &mut dyn ClientHost) {
         vr.hud.set_player(selected, main, off, inventory.as_deref());
         vr.hud.missing_icons()
     });
-    if missing.is_empty() {
+    let mut jar = lock(&JAR);
+    let first = jar.is_none();
+    if !first && missing.is_empty() {
         return;
     }
-    let mut jar = lock(&JAR);
-    if jar.is_none() {
+    if first {
         let configured = with_vr(|vr| vr.minecraft_jar());
         let opened = jar::candidates(configured.as_deref())
             .into_iter()
@@ -419,6 +422,14 @@ fn read_player(host: &mut dyn ClientHost) {
             log("no Minecraft 26.3 client jar found for item icons; set minecraft_jar in config/visor.properties");
         }
         *jar = Some(opened);
+        // Minecraft's own font, for the VR menus.
+        if let Some(Some(jar)) = jar.as_mut()
+            && let Some(bytes) = jar.read("assets/minecraft/textures/font/ascii.png")
+            && let Some((w, h, rgba)) = jar::decode_png(&bytes)
+            && let Some(font) = hud::Font::from_sheet(w, h, &rgba)
+        {
+            hud::set_font(font);
+        }
     }
     for id in missing {
         if let Some(Some(jar)) = jar.as_mut()
@@ -498,5 +509,102 @@ fn capture_menu() {
             }
         }
         with_vr(|vr| vr.set_menu_image(width, height, size, rgba));
+    }
+}
+
+/// The VR inventory's 2x2 crafting grid, on the integrated server: what it makes, and the crafts
+/// asked for. Each cell takes one item from the inventory slot it names.
+fn craft(host: &mut dyn mod_api::ServerHost, player: mod_api::PlayerRef) {
+    let (cells, mut requests) = with_vr(|vr| (vr.craft_cells(), vr.take_craft_requests()));
+    if cells.iter().all(Option::is_none) {
+        with_vr(|vr| vr.set_craft_result(None, &[]));
+        return;
+    }
+    let Some(level) = player.level(host) else {
+        return;
+    };
+    let Ok(kind) = mod_api::Identifier::parse("minecraft:crafting") else {
+        return;
+    };
+    loop {
+        let Some(slots) = player.inventory_slots(host) else {
+            return;
+        };
+        let stack_of = |slot: u32| {
+            slots
+                .iter()
+                .find(|(n, _)| *n == slot)
+                .map(|(_, stack)| stack.clone())
+        };
+        let mut emptied = Vec::new();
+        let inputs: Vec<Option<mod_api::ItemStack>> = cells
+            .iter()
+            .enumerate()
+            .map(|(cell, slot)| {
+                slot.and_then(|slot| {
+                    let stack = stack_of(slot);
+                    if stack.is_none() {
+                        emptied.push(cell);
+                    }
+                    stack
+                })
+            })
+            .collect();
+        let input = mod_api::RecipeInput::Crafting {
+            width: 2,
+            height: 2,
+            slots: inputs.clone(),
+        };
+        let matched = level.recipe_for(host, &kind, &input).ok().flatten();
+        let shown = matched.as_ref().map(|m| hud::Shown {
+            id: m.output.item().id(host),
+            count: m.output.count(),
+        });
+        with_vr(|vr| vr.set_craft_result(shown, &emptied));
+        let Some(matched) = matched else {
+            return;
+        };
+        if requests == 0 || !emptied.is_empty() {
+            return;
+        }
+        requests -= 1;
+        // Each slot the grid takes from, and how many cells take from it.
+        let mut takes: Vec<(u32, u32, usize)> = Vec::new();
+        for (cell, slot) in cells.iter().enumerate() {
+            if let Some(slot) = slot {
+                match takes.iter_mut().find(|(s, _, _)| s == slot) {
+                    Some(entry) => entry.1 += 1,
+                    None => takes.push((*slot, 1, cell)),
+                }
+            }
+        }
+        // Somewhere to put what it makes: an empty main slot, then hotbar slot. A slot the grid
+        // empties counts as free.
+        let left: Vec<(u32, Option<mod_api::ItemStack>)> = takes
+            .iter()
+            .map(|(slot, count, cell)| {
+                let after = if *count == 1 {
+                    matched.remainders.get(*cell).cloned().flatten()
+                } else {
+                    stack_of(*slot).and_then(|stack| stack.shrink(*count))
+                };
+                (*slot, after)
+            })
+            .collect();
+        let free = (9..36).chain(0..9).find(|slot| {
+            let emptied_here = left.iter().any(|(s, after)| s == slot && after.is_none());
+            emptied_here || stack_of(*slot).is_none()
+        });
+        let Some(free) = free else {
+            log("crafting: no free inventory slot for the result");
+            return;
+        };
+        for (slot, after) in left {
+            let _ = player.set_inventory_slot(host, slot, after);
+        }
+        if let Err(error) = player.set_inventory_slot(host, free, Some(matched.output.clone())) {
+            log(&format!("crafting: result refused: {error:?}"));
+            return;
+        }
     }
 }

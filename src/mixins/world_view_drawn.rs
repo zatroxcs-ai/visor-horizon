@@ -85,6 +85,8 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
                     },
+                    // An acquired OpenXR D3D12 colour image is in RENDER_TARGET state.
+                    wgpu::TextureUses::COLOR_TARGET,
                 )
             };
             ::mod_visor::gpu_put(&image_key, ::std::sync::Arc::new(texture.clone()));

@@ -106,6 +106,21 @@ struct Menu {
     right_button: bool,
 }
 
+/// The VR inventory, fixed in tracking space while open (single player).
+struct Inventory {
+    center: V3,
+    right: V3,
+    up: V3,
+    width: f32,
+    hover: Option<u32>,
+    /// The slot picked up, waiting for where it goes.
+    selected: Option<u32>,
+    /// What its picture was last drawn from: hover, selection, inventory and icons.
+    drawn: Option<(Option<u32>, Option<u32>, u64, u64)>,
+    pixels: Arc<Vec<u8>>,
+    version: u64,
+}
+
 struct MenuImage {
     width: u32,
     height: u32,
@@ -178,6 +193,13 @@ pub struct Vr {
     pub hud: Hud,
     menu: Option<Menu>,
     menu_version: u64,
+    inventory: Option<Inventory>,
+    /// Inventory swaps the integrated server should make: (from slot, to slot).
+    swaps: Vec<(u32, u32)>,
+    /// The off hand left the head since the gesture last fired.
+    gesture_armed: bool,
+    /// Where the main hand's ray meets the open menu or inventory: how far, for the laser.
+    pointer_distance: Option<f32>,
     /// The head's last tracked place and orientation, for placing a menu as it opens.
     last_head: Option<(V3, math::Q)>,
     /// When the menu button went down: a short press is Escape, a long one recentres.
@@ -217,6 +239,10 @@ impl Vr {
             hud: Hud::default(),
             menu: None,
             menu_version: 0,
+            inventory: None,
+            swaps: Vec::new(),
+            gesture_armed: true,
+            pointer_distance: None,
             last_head: None,
             menu_button_since: None,
             recentred_this_press: false,
@@ -450,6 +476,12 @@ impl Vr {
     /// the desktop mirrors the headset.
     pub fn camera_pose(&mut self, position: [f64; 3], yaw: f32) -> Option<([f64; 3], f32, f32)> {
         self.vanilla = Some(Vanilla { eye: position, yaw });
+        // While a menu is open, the desktop looks down into the void under the world: its picture
+        // is the menu over black, which the capture turns transparent. The eyes keep their own
+        // cameras.
+        if self.menu.is_some() && self.active() {
+            return Some(([position[0], -4000.0, position[2]], yaw, 90.0));
+        }
         if !self.config.mirror_to_desktop || !self.active() {
             return None;
         }
@@ -668,7 +700,14 @@ impl Vr {
             } else {
                 [1.0, 0.65, 0.25, 1.0]
             };
-            push_box(&mut out, rel, q, self.world_yaw, color);
+            push_box(&mut out, rel, q, self.world_yaw, color, 0.012, -0.20, 0.03);
+            // The laser, from the main hand to what it points at in a menu or the inventory.
+            if hand == main
+                && let Some(length) = self.pointer_distance
+            {
+                let scale = self.config.world_scale;
+                push_box(&mut out, rel, q, self.world_yaw, [1.0, 1.0, 1.0, 1.0], 0.0015, -length * scale, 0.0);
+            }
         }
         out
     }
@@ -726,6 +765,25 @@ impl Vr {
             }
             return panels;
         }
+        if let Some(inv) = self.inventory.as_mut() {
+            let key = (inv.hover, inv.selected, self.hud.inventory_version, self.hud.version);
+            if inv.drawn != Some(key) {
+                inv.drawn = Some(key);
+                inv.pixels = Arc::new(self.hud.inventory_picture(inv.hover, inv.selected));
+                inv.version += 1;
+            }
+        }
+        if let Some(inv) = self.inventory.as_ref() {
+            let height = inv.width * crate::hud::INVENTORY_HEIGHT as f32 / crate::hud::INVENTORY_WIDTH as f32;
+            panels.push(Panel {
+                key: "inventory",
+                width: crate::hud::INVENTORY_WIDTH,
+                height: crate::hud::INVENTORY_HEIGHT,
+                version: inv.version,
+                pixels: inv.pixels.clone(),
+                vertices: self.quad(inv.center, inv.right, inv.up, inv.width, height, camera, vanilla.eye),
+            });
+        }
         // The HUD only where the game draws its own health HUD: in a world, not under F1.
         if self.config.hud == HudMode::Off || self.hud.vitals.is_none() {
             return panels;
@@ -778,6 +836,9 @@ impl Vr {
 
     /// Whether the game has a screen open (a menu, the inventory, a container, chat...).
     pub fn set_menu_open(&mut self, open: bool) {
+        if open {
+            self.inventory = None;
+        }
         if open == self.menu.is_some() {
             return;
         }
@@ -828,37 +889,134 @@ impl Vr {
         });
     }
 
-    /// Where the main hand's ray meets the menu's screen, 0..1 across and down.
-    fn menu_pointer(&self) -> Option<[f32; 2]> {
-        let menu = self.menu.as_ref()?;
-        let image = menu.image.as_ref()?;
+    /// Where the main hand's ray meets a panel (`width` x `height`, in tracking space): 0..1
+    /// across and down, and how far along the ray.
+    #[allow(clippy::too_many_arguments)]
+    fn ray_on_panel(&self, center: V3, right: V3, up: V3, width: f32, height: f32) -> Option<([f32; 2], f32)> {
         let pose = self.input.aim[self.main_hand()]?;
         let o = pose.orientation;
         let origin = [pose.position.x, pose.position.y, pose.position.z];
         let direction = math::rotate([o.x, o.y, o.z, o.w], [0.0, 0.0, -1.0]);
-        let normal = math::normalize(math::cross(menu.right, menu.up));
+        let normal = math::normalize(math::cross(right, up));
         let facing = math::dot(direction, normal);
         if facing.abs() < 1e-4 {
             return None;
         }
-        let t = math::dot(math::sub(menu.center, origin), normal) / facing;
+        let t = math::dot(math::sub(center, origin), normal) / facing;
         if t < 0.0 {
             return None;
         }
-        let hit = math::sub(math::add(origin, math::scale(direction, t)), menu.center);
-        let height = menu.width * image.height as f32 / image.width as f32;
-        let x = math::dot(hit, menu.right) / (menu.width / 2.0);
-        let y = math::dot(hit, menu.up) / (height / 2.0);
+        let hit = math::sub(math::add(origin, math::scale(direction, t)), center);
+        let x = math::dot(hit, right) / (width / 2.0);
+        let y = math::dot(hit, up) / (height / 2.0);
         if x.abs() > 1.05 || y.abs() > 1.05 {
             return None;
         }
-        Some([((x + 1.0) / 2.0).clamp(0.0, 1.0), ((1.0 - y) / 2.0).clamp(0.0, 1.0)])
+        Some(([((x + 1.0) / 2.0).clamp(0.0, 1.0), ((1.0 - y) / 2.0).clamp(0.0, 1.0)], t))
+    }
+
+    /// Where the main hand's ray meets the menu's screen, 0..1 across and down.
+    fn menu_pointer(&self) -> Option<([f32; 2], f32)> {
+        let menu = self.menu.as_ref()?;
+        let image = menu.image.as_ref()?;
+        let height = menu.width * image.height as f32 / image.width as f32;
+        self.ray_on_panel(menu.center, menu.right, menu.up, menu.width, height)
+    }
+
+    // ---- The VR inventory ------------------------------------------------------------------
+
+    pub fn inventory_open(&self) -> bool {
+        self.inventory.is_some()
+    }
+
+    /// Swaps the integrated server should make, taken.
+    pub fn take_swaps(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.swaps)
+    }
+
+    /// Opens or closes the VR inventory: the mod's own panel in single player, else the game's.
+    fn toggle_inventory(&mut self, actions: &mut Vec<HostAction>) {
+        if self.inventory.take().is_some() {
+            return;
+        }
+        if self.hud.inventory().is_none() {
+            // No integrated server to move items with: the game's inventory screen instead.
+            actions.push(HostAction::Click {
+                mapping: "key.inventory".to_owned(),
+            });
+            return;
+        }
+        let Some((head, q)) = self.last_head else {
+            return;
+        };
+        let facing = math::rotate(q, [0.0, 0.0, -1.0]);
+        let a = (-facing[0]).atan2(-facing[2]);
+        let forward = [-a.sin(), 0.0, -a.cos()];
+        // Within arm's reach, a little low, leaning back toward the eyes.
+        let tilt = 20f32.to_radians();
+        self.inventory = Some(Inventory {
+            center: math::add(math::add(head, math::scale(forward, 0.55)), [0.0, -0.2, 0.0]),
+            right: [a.cos(), 0.0, -a.sin()],
+            up: math::add(math::scale([0.0, 1.0, 0.0], tilt.cos()), math::scale(forward, tilt.sin())),
+            width: 0.62,
+            hover: None,
+            selected: None,
+            drawn: None,
+            pixels: Arc::new(Vec::new()),
+            version: 0,
+        });
+    }
+
+    /// The main hand points and clicks in the VR inventory.
+    fn inventory_controls(&mut self, clicked: bool) {
+        let Some(inv) = self.inventory.as_ref() else {
+            return;
+        };
+        let height = inv.width * crate::hud::INVENTORY_HEIGHT as f32 / crate::hud::INVENTORY_WIDTH as f32;
+        let hit = self.ray_on_panel(inv.center, inv.right, inv.up, inv.width, height);
+        self.pointer_distance = hit.map(|(_, t)| t);
+        let hover = hit.and_then(|([u, v], _)| crate::hud::inventory_slot_at(u, v));
+        let slots: Vec<(u32, String)> = self
+            .hud
+            .inventory()
+            .map(|s| s.iter().map(|(n, shown)| (*n, shown.id.clone())).collect())
+            .unwrap_or_default();
+        let id_at = |slot: u32| slots.iter().find(|(n, _)| *n == slot).map(|(_, id)| id.clone());
+        let Some(inv) = self.inventory.as_mut() else {
+            return;
+        };
+        inv.hover = hover;
+        if !clicked {
+            return;
+        }
+        let Some(target) = hover else {
+            return;
+        };
+        match inv.selected {
+            None => {
+                if id_at(target).is_some() {
+                    inv.selected = Some(target);
+                }
+            }
+            Some(from) if from == target => inv.selected = None,
+            Some(from) => {
+                // Both ways must fit: armour slots take only their own piece.
+                let carried_fits = id_at(from).is_none_or(|id| crate::hud::fits_slot(&id, target));
+                let back_fits = id_at(target).is_none_or(|id| crate::hud::fits_slot(&id, from));
+                if carried_fits && back_fits {
+                    self.swaps.push((from, target));
+                    inv.selected = None;
+                }
+            }
+        }
     }
 
     /// The controllers as the window's mouse while a menu is open.
     fn menu_controls(&mut self, pressed_inventory: bool) -> Vec<HostAction> {
         let mut actions = Vec::new();
-        let pointer = self.menu_pointer();
+        let hit = self.menu_pointer();
+        self.pointer_distance = hit.map(|(_, t)| t);
+        let pointer = hit.map(|(uv, _)| uv);
         let input = self.input;
         let previous = self.previous;
         let now = Instant::now();
@@ -931,6 +1089,7 @@ impl Vr {
             self.menu_button_since = None;
             self.recentred_this_press = false;
         }
+        self.pointer_distance = None;
         if self.menu.is_some() {
             self.walk = [0.0; 3];
             let mut actions = actions_first;
@@ -938,6 +1097,31 @@ impl Vr {
             return actions;
         }
         actions.extend(actions_first);
+
+        // The inventory: the off hand brought up to the head, or the inventory button.
+        let near_head = match (self.input.aim[1 - self.main_hand()], self.last_head) {
+            (Some(hand), Some((head, _))) => Some(math::length(math::sub(
+                [hand.position.x, hand.position.y, hand.position.z],
+                head,
+            ))),
+            _ => None,
+        };
+        let mut gesture = false;
+        match near_head {
+            Some(d) if d < 0.2 && self.gesture_armed => {
+                gesture = true;
+                self.gesture_armed = false;
+            }
+            Some(d) if d > 0.3 => self.gesture_armed = true,
+            _ => {}
+        }
+        if gesture || pressed(Button::Inventory) {
+            self.toggle_inventory(&mut actions);
+        }
+        let inventory_open = self.inventory.is_some();
+        if inventory_open {
+            self.inventory_controls(pressed(Button::Attack));
+        }
 
         // Turning.
         let turn = input.turn_stick[0];
@@ -1007,6 +1191,12 @@ impl Vr {
             if now == before {
                 continue;
             }
+            // The inventory button is the VR inventory's; the triggers are its hands while open.
+            if button == Button::Inventory
+                || (inventory_open && matches!(button, Button::Attack | Button::Use))
+            {
+                continue;
+            }
             match button.mapping() {
                 Some((mapping, true)) => actions.push(HostAction::Hold { mapping, down: now }),
                 Some((mapping, false)) if now => actions.push(HostAction::Click {
@@ -1053,8 +1243,8 @@ fn head_pose(views: &[xr::View]) -> (V3, math::Q) {
 }
 
 /// A pointer stick along the controller's aim, 36 vertices.
-fn push_box(out: &mut Vec<f32>, at: V3, q: math::Q, world_yaw: f32, color: [f32; 4]) {
-    let (w, z0, z1) = (0.012f32, -0.20f32, 0.03f32);
+#[allow(clippy::too_many_arguments)]
+fn push_box(out: &mut Vec<f32>, at: V3, q: math::Q, world_yaw: f32, color: [f32; 4], w: f32, z0: f32, z1: f32) {
     let corner = |x: f32, y: f32, z: f32| -> V3 {
         math::add(at, math::to_world(math::rotate(q, [x, y, z]), world_yaw))
     };

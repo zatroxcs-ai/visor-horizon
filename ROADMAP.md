@@ -8,7 +8,8 @@ Objectif : la parité avec Visor, c'est-à-dire tout Minecraft jouable dans le c
 - Contrôleurs Quest / Index / Vive : marcher, tourner, attaquer, utiliser, sauter, s'accroupir…
 - HUD VR : cœurs, armure, faim, air, barre d'objets exacte en solo, icônes du jar
 - Avertissements de réglages (`VSYNC`, `FPS`, `DIST`)
-- Menus du jeu dans le casque (capture de la fenêtre + manette comme souris), pause au bouton menu
+- Menus du jeu flottants (capture de l'interface seule + manette comme souris), pause au bouton menu
+- Inventaire VR natif (solo) : geste main vers la tête, pointer/prendre/poser, rayon laser
 
 ## Faisable dans le mod
 
@@ -18,7 +19,6 @@ Objectif : la parité avec Visor, c'est-à-dire tout Minecraft jouable dans le c
 | **Fissures quand un bloc se casse** | Hook `block_break_progress_update` + textures `destroy_stage_0..9` du jar, dessinées sur le bloc dans chaque œil | — |
 | **Objet tenu dans la main** | L'icône de l'objet tenu dessinée à la place de la manette | Plat, pas en 3D |
 | **Objets au sol** | Icônes flottantes à leur position, lue sur le serveur intégré | Solo seulement (ou correctif Horizon, voir plus bas) |
-| **Inventaire VR natif** (optionnel une fois les menus en VR) | Panneau 36 cases, pointer/cliquer, `server_move_inventory_stack` | Solo seulement |
 | **Marche physique (roomscale)** | Déplacer le joueur quand on marche dans la pièce | — |
 | **Gestes** : frapper en balançant la main, manger en portant à la bouche | Vitesse et position des manettes | Le coup part toujours du regard du joueur |
 

@@ -19,8 +19,9 @@ mod vr;
 mod win;
 
 use mod_api::{
-    CameraPoseEvent, ClientHost, ClientTickPreEvent, FlipFrameEvent, HealthHudEvent, Hooks,
+    CameraPoseEvent, ClientHost, ClientTickPreEvent, FlipFrameEvent, Flow, HealthHudEvent, Hooks,
     HostSide, LevelTickPostEvent, MovementInputEvent, RenderFramePreEvent,
+    ScreenTransparentBackgroundEvent,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -300,6 +301,26 @@ impl Hooks for Mod {
         let Some(player) = host.player(uuid) else {
             return;
         };
+        // The VR inventory's moves: each a swap of two slots.
+        let swaps = with_vr(|vr| vr.take_swaps());
+        if !swaps.is_empty()
+            && let Some(slots) = player.inventory_slots(host)
+        {
+            let stack_at = |slot: u32| {
+                slots
+                    .iter()
+                    .find(|(n, _)| *n == slot)
+                    .map(|(_, stack)| stack.clone())
+            };
+            for (from, to) in swaps {
+                let (carried, there) = (stack_at(from), stack_at(to));
+                if let Err(error) = player.set_inventory_slot(host, to, carried) {
+                    log(&format!("inventory move refused: {error:?}"));
+                    continue;
+                }
+                let _ = player.set_inventory_slot(host, from, there);
+            }
+        }
         let Some(slots) = player.inventory_slots(host) else {
             return;
         };
@@ -316,6 +337,19 @@ impl Hooks for Mod {
             })
             .collect();
         with_vr(|vr| vr.hud.set_server_inventory(slots));
+    }
+
+    /// Menus in VR float on their own: no dark gradient behind them.
+    fn screen_transparent_background(
+        &self,
+        _: &dyn ClientHost,
+        _: &mut ScreenTransparentBackgroundEvent<'_>,
+    ) -> Flow {
+        if with_vr(|vr| vr.active()) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
     }
 
     /// The game's health HUD numbers, for the VR HUD (Horizon still draws its own).
@@ -456,7 +490,13 @@ fn capture_menu() {
     let Some(size) = win::client_size(window) else {
         return;
     };
-    if let Some((width, height, rgba)) = win::capture(window, 1280) {
+    if let Some((width, height, mut rgba)) = win::capture(window, 1280) {
+        // The desktop looked into the void: its black is the space around the menu.
+        for pixel in rgba.chunks_exact_mut(4) {
+            if pixel[0] <= 10 && pixel[1] <= 10 && pixel[2] <= 10 {
+                pixel.copy_from_slice(&[0, 0, 0, 0]);
+            }
+        }
         with_vr(|vr| vr.set_menu_image(width, height, size, rgba));
     }
 }

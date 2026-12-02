@@ -13,6 +13,47 @@
 pub const WIDTH: u32 = 206;
 pub const HEIGHT: u32 = 46;
 
+/// The VR inventory's picture size in pixels.
+pub const INVENTORY_WIDTH: u32 = 228;
+pub const INVENTORY_HEIGHT: u32 = 120;
+
+/// The VR inventory's slots: the inventory's slot numbers (0..8 hotbar, 9..35 main, 36..39 feet
+/// to head, 40 off hand) and each slot frame's top-left pixel (22x22).
+pub fn inventory_layout() -> Vec<(u32, i32, i32)> {
+    let mut slots = vec![(39, 2, 2), (38, 2, 24), (37, 2, 46), (36, 2, 68), (40, 2, 96)];
+    for row in 0..3 {
+        for col in 0..9 {
+            slots.push((9 + row * 9 + col, 28 + col as i32 * 22, 2 + row as i32 * 22));
+        }
+    }
+    for col in 0..9 {
+        slots.push((col, 28 + col as i32 * 22, 74));
+    }
+    slots
+}
+
+/// The slot under a point of the inventory's picture, 0..1 across and down.
+pub fn inventory_slot_at(u: f32, v: f32) -> Option<u32> {
+    let x = (u * INVENTORY_WIDTH as f32) as i32;
+    let y = (v * INVENTORY_HEIGHT as f32) as i32;
+    inventory_layout()
+        .into_iter()
+        .find(|(_, sx, sy)| x >= *sx && x < sx + 22 && y >= *sy && y < sy + 22)
+        .map(|(slot, _, _)| slot)
+}
+
+/// Whether `id` may go into inventory slot `slot` (armour slots take their own piece).
+pub fn fits_slot(id: &str, slot: u32) -> bool {
+    let name = id.rsplit(':').next().unwrap_or(id);
+    match slot {
+        39 => name.ends_with("_helmet") || name.ends_with("_head") || name.ends_with("_skull") || name == "carved_pumpkin",
+        38 => name.ends_with("_chestplate") || name == "elytra",
+        37 => name.ends_with("_leggings"),
+        36 => name.ends_with("_boots"),
+        _ => true,
+    }
+}
+
 /// The health HUD's numbers, as the game lays out its own rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vitals {
@@ -51,6 +92,8 @@ pub struct Hud {
     warnings: Vec<&'static str>,
     /// The whole inventory as the integrated server last read it (single player), and when.
     server: Option<(std::time::Instant, Vec<(u32, Shown)>)>,
+    /// Bumps whenever the server's inventory read changes.
+    pub inventory_version: u64,
     /// Bumps whenever the picture changes.
     pub version: u64,
     picture: std::sync::Arc<Vec<u8>>,
@@ -82,7 +125,39 @@ impl Hud {
             self.off_hand = off;
             self.dirty = true;
         }
+        if self.server.as_ref().is_none_or(|(_, before)| *before != slots) {
+            self.inventory_version += 1;
+        }
         self.server = Some((std::time::Instant::now(), slots));
+    }
+
+    /// The inventory's slots, while the integrated server's read is fresh (single player).
+    pub fn inventory(&self) -> Option<&[(u32, Shown)]> {
+        self.server
+            .as_ref()
+            .filter(|_| self.server_fresh())
+            .map(|(_, slots)| slots.as_slice())
+    }
+
+    /// The VR inventory's picture: `hover` and `selected` slots framed.
+    pub fn inventory_picture(&self, hover: Option<u32>, selected: Option<u32>) -> Vec<u8> {
+        let mut c = Canvas::new(INVENTORY_WIDTH, INVENTORY_HEIGHT);
+        c.fill(0, 0, INVENTORY_WIDTH as i32, INVENTORY_HEIGHT as i32, [18, 18, 24, 215]);
+        let slots = self.inventory().unwrap_or(&[]);
+        for (slot, x, y) in inventory_layout() {
+            let edge = if selected == Some(slot) {
+                [255, 210, 60, 255]
+            } else if hover == Some(slot) {
+                [255, 255, 255, 255]
+            } else {
+                [110, 110, 110, 220]
+            };
+            c.slot_framed(x, y, edge, selected == Some(slot) || hover == Some(slot));
+            if let Some((_, shown)) = slots.iter().find(|(s, _)| *s == slot) {
+                self.item(&mut c, x + 3, y + 3, shown);
+            }
+        }
+        c.pixels
     }
 
     /// The server's read is recent enough to trust over what the client learnt.
@@ -142,6 +217,7 @@ impl Hud {
             .iter()
             .chain(std::iter::once(&self.off_hand))
             .flatten()
+            .chain(self.server.iter().flat_map(|(_, slots)| slots.iter().map(|(_, s)| s)))
             .map(|s| s.id.clone())
             .filter(|id| !self.icons.contains_key(id))
             .collect();
@@ -433,6 +509,21 @@ impl Canvas {
         }
     }
 
+    /// A slot's frame, 22x22, in `edge`'s colour (doubled when `bold`).
+    fn slot_framed(&mut self, x: i32, y: i32, edge: [u8; 4], bold: bool) {
+        self.fill(x, y, 22, 22, [0, 0, 0, 150]);
+        self.fill(x, y, 22, 1, edge);
+        self.fill(x, y + 21, 22, 1, edge);
+        self.fill(x, y, 1, 22, edge);
+        self.fill(x + 21, y, 1, 22, edge);
+        if bold {
+            self.fill(x + 1, y + 1, 20, 1, edge);
+            self.fill(x + 1, y + 20, 20, 1, edge);
+            self.fill(x + 1, y + 1, 1, 20, edge);
+            self.fill(x + 20, y + 1, 1, 20, edge);
+        }
+    }
+
     /// A hotbar slot's frame, 22x22.
     fn slot(&mut self, x: i32, y: i32, selected: bool) {
         self.fill(x, y, 22, 22, [0, 0, 0, 150]);
@@ -513,6 +604,25 @@ mod tests {
         hud.set_player(4, Some(shown("z")), None, Some(&[]));
         assert_eq!(hud.hotbar[4], None);
         assert_eq!(hud.selected, 4);
+    }
+
+    #[test]
+    fn inventory_slots_are_found_where_drawn() {
+        let layout = inventory_layout();
+        assert_eq!(layout.len(), 41);
+        for (slot, x, y) in layout {
+            let u = (x as f32 + 11.0) / INVENTORY_WIDTH as f32;
+            let v = (y as f32 + 11.0) / INVENTORY_HEIGHT as f32;
+            assert_eq!(inventory_slot_at(u, v), Some(slot));
+        }
+        assert!(fits_slot("minecraft:iron_helmet", 39));
+        assert!(!fits_slot("minecraft:dirt", 36));
+        assert!(fits_slot("minecraft:dirt", 12));
+        let hud = Hud::default();
+        assert_eq!(
+            hud.inventory_picture(Some(3), None).len(),
+            (INVENTORY_WIDTH * INVENTORY_HEIGHT * 4) as usize
+        );
     }
 
     #[test]

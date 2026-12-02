@@ -20,10 +20,14 @@ le launcher Horizon.
 - **HUD VR** : cœurs (et cœurs d'absorption), armure, faim, air sous l'eau, barre d'objets avec
   la case sélectionnée et les quantités, main secondaire. Panneau flottant sous le regard (il suit
   la tête quand on tourne) ou au poignet gauche (`hud=wrist`).
-- **Menus dans le casque** : pause, options, inventaire, coffres, établi, chat… s'affichent sur un
-  écran flottant devant toi dès qu'ils s'ouvrent. La manette principale sert de souris : tu
-  pointes, gâchette = clic gauche, gâchette secondaire = clic droit, stick droit haut/bas =
-  défiler.
+- **Inventaire VR** (solo) : approche la main gauche de ta tête (ou appuie sur Y) et l'inventaire
+  apparaît en flottant devant toi : armure, main secondaire, 27 cases et barre d'objets. Pointe
+  avec la main droite (rayon laser), gâchette pour prendre un objet, gâchette sur une autre case
+  pour l'y poser (échange). Même geste pour le refermer. En multijoueur, le geste ouvre
+  l'inventaire du jeu.
+- **Menus flottants** : pause, options, coffres, établi, four, chat… flottent devant toi, sans le
+  monde derrière. La manette principale sert de souris : tu pointes (rayon laser), gâchette =
+  clic gauche, gâchette secondaire = clic droit, stick droit haut/bas = défiler.
 - **Miroir** : la fenêtre du PC montre ce que voit le casque.
 - Profils de bindings : Meta Quest (Touch), Valve Index, HTC Vive, contrôleur générique Khronos.
 
@@ -110,7 +114,7 @@ gauche sur Quest) pour aligner ta position.
 | Sauter | A | A droit | clic pavé droit |
 | S'accroupir | B | B droit | clic pavé gauche |
 | Sprint | clic stick gauche | clic stick gauche | — |
-| Inventaire | Y | B gauche | menu droit |
+| Inventaire VR | Y, ou main gauche vers la tête | B gauche, ou main vers la tête | menu droit, ou main vers la tête |
 | Lâcher l'objet | X | A gauche | — |
 | Changer de main | clic stick droit | clic stick droit | — |
 | Objet suivant / précédent | grip droit / gauche | grip droit / gauche | grip droit / gauche |

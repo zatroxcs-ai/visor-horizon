@@ -220,7 +220,7 @@ struct Mod;
 impl Hooks for Mod {
     /// Once a frame, before it is drawn: wait for and begin the headset's frame.
     fn render_frame_pre(&self, host: &mut dyn ClientHost, _: &mut RenderFramePreEvent) {
-        let open = host.current_screen().is_some();
+        let open = host.observed_screen_id().is_some();
         let actions = with_vr(|vr| {
             vr.set_menu_open(open);
             vr.frame_pre()

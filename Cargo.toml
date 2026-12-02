@@ -12,6 +12,6 @@ horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 # OpenXR, loading the system's openxr_loader.dll at run time. Pin it with
 # `horizon-launcher native-lock .` before building.
 openxr = { version = "0.22", default-features = false, features = ["loaded"] }
-# Item icons, read from the player's own Minecraft client jar.
-png = "0.18"
-miniz_oxide = "0.8"
+# Item icons, read from the player's own Minecraft client jar. A version the game itself doesn't
+# pin, so the mod's copy can't clash with the game's.
+miniz_oxide = "=0.7.4"

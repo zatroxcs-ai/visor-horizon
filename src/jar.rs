@@ -108,29 +108,132 @@ pub fn candidates(configured: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
-/// A PNG as RGBA8 rows: (width, height, pixels).
+/// A PNG as RGBA8 rows: (width, height, pixels). 8-bit, non-interlaced pictures (every
+/// vanilla texture): grey, RGB, palette (with its transparency), grey with alpha and RGBA.
 pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let (w, h) = (info.width, info.height);
-    let n = (w * h) as usize;
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf[..n * 4].to_vec(),
-        png::ColorType::Rgb => buf[..n * 3]
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect(),
-        png::ColorType::GrayscaleAlpha => buf[..n * 2]
-            .chunks_exact(2)
-            .flat_map(|p| [p[0], p[0], p[0], p[1]])
-            .collect(),
-        png::ColorType::Grayscale => buf[..n].iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::Indexed => return None,
+    if bytes.len() < 8 || bytes[..8] != [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {
+        return None;
+    }
+    let (mut width, mut height, mut color, mut depth, mut interlace) = (0u32, 0u32, 0u8, 0u8, 0u8);
+    let mut palette: Vec<[u8; 3]> = Vec::new();
+    let mut alpha: Vec<u8> = Vec::new();
+    let mut data = Vec::new();
+    let mut i = 8;
+    while i + 8 <= bytes.len() {
+        let len = u32::from_be_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]) as usize;
+        let kind = &bytes[i + 4..i + 8];
+        let body = bytes.get(i + 8..i + 8 + len)?;
+        match kind {
+            b"IHDR" if len >= 13 => {
+                width = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+                height = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
+                depth = body[8];
+                color = body[9];
+                interlace = body[12];
+            }
+            b"PLTE" => palette = body.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+            b"tRNS" => alpha = body.to_vec(),
+            b"IDAT" => data.extend_from_slice(body),
+            b"IEND" => break,
+            _ => {}
+        }
+        i += 12 + len;
+    }
+    let channels = match color {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return None,
     };
-    Some((w, h, rgba))
+    // Palette and grey pictures may pack 1, 2 or 4 bits a pixel; the others are 8-bit here.
+    let sub_byte = matches!(color, 0 | 3) && matches!(depth, 1 | 2 | 4);
+    if !(depth == 8 || sub_byte)
+        || interlace != 0
+        || width == 0
+        || height == 0
+        || width > 4096
+        || height > 4096
+    {
+        return None;
+    }
+    let bits = channels * depth as usize;
+    // What filters compare against: the byte one whole pixel back (at least one byte).
+    let step = (bits / 8).max(1);
+    let stride = (width as usize * bits).div_ceil(8);
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&data).ok()?;
+    if raw.len() < (stride + 1) * height as usize {
+        return None;
+    }
+    // Undo each row's filter.
+    let mut rows = vec![0u8; stride * height as usize];
+    for y in 0..height as usize {
+        let filter = raw[y * (stride + 1)];
+        let src = &raw[y * (stride + 1) + 1..(y + 1) * (stride + 1)];
+        for x in 0..stride {
+            let a = if x >= step { rows[y * stride + x - step] as i32 } else { 0 };
+            let b = if y > 0 { rows[(y - 1) * stride + x] as i32 } else { 0 };
+            let c = if x >= step && y > 0 {
+                rows[(y - 1) * stride + x - step] as i32
+            } else {
+                0
+            };
+            let predicted = match filter {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                4 => {
+                    let p = a + b - c;
+                    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                    if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    }
+                }
+                _ => return None,
+            };
+            rows[y * stride + x] = (src[x] as i32 + predicted) as u8;
+        }
+    }
+    // One byte (or channel set) per pixel, sub-byte samples spread out.
+    let pixels: Vec<u8> = if sub_byte {
+        let per_byte = 8 / depth as usize;
+        let mask = (1u16 << depth) as u8 - 1;
+        let mut out = Vec::with_capacity((width * height) as usize);
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let byte = rows[y * stride + x / per_byte];
+                let shift = 8 - depth as usize * (x % per_byte + 1);
+                let mut v = (byte >> shift) & mask;
+                if color == 0 {
+                    v = (v as u32 * 255 / mask as u32) as u8;
+                }
+                out.push(v);
+            }
+        }
+        out
+    } else {
+        rows
+    };
+    let n = (width * height) as usize;
+    let rgba: Vec<u8> = match color {
+        6 => pixels,
+        2 => pixels.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        4 => pixels.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        0 => pixels.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => pixels
+            .iter()
+            .flat_map(|&k| {
+                let [r, g, b] = palette.get(k as usize).copied().unwrap_or([0, 0, 0]);
+                [r, g, b, alpha.get(k as usize).copied().unwrap_or(255)]
+            })
+            .collect(),
+    };
+    (rgba.len() == n * 4).then_some((width, height, rgba))
 }
 
 /// The top square of a picture (an animated texture's first frame), as RGBA8.
@@ -208,9 +311,42 @@ mod tests {
             return;
         };
         let mut jar = super::Jar::open(&path).expect("jar opens");
-        for id in ["minecraft:diamond_sword", "minecraft:dirt", "minecraft:oak_stairs", "minecraft:apple"] {
+        for id in [
+            "minecraft:diamond_sword",
+            "minecraft:dirt",
+            "minecraft:stone",
+            "minecraft:grass_block",
+            "minecraft:oak_stairs",
+            "minecraft:apple",
+            "minecraft:torch",
+        ] {
             let icon = super::item_icon(&mut jar, id);
             assert_eq!(icon.map(|i| i.len()), Some(16 * 16 * 4), "{id}");
         }
+    }
+
+    /// Every item and block texture of the installed jar decodes.
+    #[test]
+    fn every_texture_of_the_installed_jar_decodes() {
+        let Some(path) = super::candidates(None).into_iter().find(|p| p.is_file()) else {
+            return;
+        };
+        let mut jar = super::Jar::open(&path).expect("jar opens");
+        let names: Vec<String> = jar
+            .entries
+            .keys()
+            .filter(|n| {
+                (n.starts_with("assets/minecraft/textures/item/")
+                    || n.starts_with("assets/minecraft/textures/block/"))
+                    && n.ends_with(".png")
+            })
+            .cloned()
+            .collect();
+        let failed: Vec<&String> = names
+            .iter()
+            .filter(|n| jar.read(n).and_then(|b| super::decode_png(&b)).is_none())
+            .collect();
+        assert!(names.len() > 500, "{}", names.len());
+        assert!(failed.is_empty(), "{} of {} failed, e.g. {:?}", failed.len(), names.len(), &failed[..failed.len().min(5)]);
     }
 }

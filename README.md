@@ -50,6 +50,22 @@ le launcher Horizon.
 4. Conseillé : désactiver la VSync et la limite d'images d'Horizon, c'est le casque qui cadence
    les images.
 
+## Performance (latence)
+
+Chaque œil redessine le monde : le jeu dessine 3 fois par image (PC + 2 yeux). Réglages conseillés
+dans *Options → Video Settings* :
+
+- **VSync : OFF**. Avec la VSync, chaque image attend le rafraîchissement de l'écran du PC avant
+  d'aller au casque (latence et saccades).
+- **Max Framerate : Unlimited**. C'est le casque qui cadence les images.
+- **Render Distance : 12 à 16**. Le coût est multiplié par trois.
+- *Inactivity FPS Limit* : **Minimized**. Avec « AFK », le jeu se bride quand clavier et souris ne
+  bougent pas, ce qui arrive en VR.
+- Si besoin : `resolution_scale=0.8` dans `config/visor.properties`, et la *Resolution Scale*
+  d'Horizon plus basse (elle ne touche que la fenêtre PC).
+
+Le HUD VR affiche en orange `VSYNC`, `FPS` ou `DIST` quand un de ces réglages pose problème.
+
 ## Installation
 
 Dans le launcher : **Mods → Ajouter un mod natif depuis GitHub**, coller l'URL de ce dépôt (ou

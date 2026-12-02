@@ -154,6 +154,8 @@ pub struct Vr {
     /// The walk this frame, a world direction scaled by the stick.
     walk: V3,
     last_frame: Option<Instant>,
+    /// The headset's refresh rate, from the runtime's frame period.
+    pub display_hz: f32,
     gpu: HashMap<String, Arc<dyn Any + Send + Sync>>,
     refused_logged: bool,
 }
@@ -181,6 +183,7 @@ impl Vr {
             player_yaw: None,
             walk: [0.0; 3],
             last_frame: None,
+            display_hz: 0.0,
             gpu: HashMap::new(),
             refused_logged: false,
         }
@@ -272,6 +275,10 @@ impl Vr {
                 return Vec::new();
             }
         };
+        let period = state.predicted_display_period.as_nanos();
+        if period > 0 {
+            self.display_hz = 1e9 / period as f32;
+        }
         self.frame = Some(Frame {
             time: state.predicted_display_time,
             should_render: state.should_render && views.len() == 2,

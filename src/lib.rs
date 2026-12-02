@@ -219,8 +219,9 @@ struct Mod;
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
     /// Once a frame, before it is drawn: wait for and begin the headset's frame.
-    fn render_frame_pre(&self, _: &mut dyn ClientHost, _: &mut RenderFramePreEvent) {
+    fn render_frame_pre(&self, host: &mut dyn ClientHost, _: &mut RenderFramePreEvent) {
         let actions = with_vr(|vr| vr.frame_pre());
+        check_settings(host);
         if !actions.is_empty() {
             let mut pending = lock(&PENDING);
             for action in actions {
@@ -392,4 +393,36 @@ fn read_player(host: &mut dyn ClientHost) {
         };
         with_vr(|vr| vr.hud.set_icon(id, icon));
     }
+}
+
+/// Graphics settings that add latency in VR, shown in the HUD's corner. Checked every second.
+fn check_settings(host: &dyn ClientHost) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = host.millis();
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 1000 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let graphics = host.graphics_options();
+    with_vr(|vr| {
+        if !vr.active() {
+            return;
+        }
+        let hz = vr.display_hz.max(60.0);
+        let mut warnings = Vec::new();
+        // VSync holds every frame to the desktop monitor before the headset gets it.
+        if graphics.vsync {
+            warnings.push("VSYNC");
+        }
+        // 260 is unlimited; anything under the headset's rate starves it.
+        if graphics.max_fps < 260 && (graphics.max_fps as f32) < hz {
+            warnings.push("FPS");
+        }
+        // Every eye draws the world again: far render distances cost three times over.
+        if graphics.render_distance > 16 {
+            warnings.push("DIST");
+        }
+        vr.hud.set_warnings(warnings);
+    });
 }

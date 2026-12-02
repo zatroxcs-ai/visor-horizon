@@ -47,6 +47,8 @@ pub struct Hud {
     pub hotbar: [Option<Shown>; 9],
     pub off_hand: Option<Shown>,
     icons: std::collections::HashMap<String, Icon>,
+    /// Settings hurting VR, shown as short codes in the HUD's corner (`VSYNC`, `FPS`, `DIST`).
+    warnings: Vec<&'static str>,
     /// The whole inventory as the integrated server last read it (single player), and when.
     server: Option<(std::time::Instant, Vec<(u32, Shown)>)>,
     /// Bumps whenever the picture changes.
@@ -122,6 +124,13 @@ impl Hud {
             self.selected = selected;
             self.hotbar = hotbar;
             self.off_hand = off;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_warnings(&mut self, warnings: Vec<&'static str>) {
+        if warnings != self.warnings {
+            self.warnings = warnings;
             self.dirty = true;
         }
     }
@@ -218,6 +227,10 @@ impl Hud {
                     c.sprite(WIDTH as i32 - 9 - i * 8, 3, &BUBBLE, AQUA);
                 }
             }
+        }
+        // Settings to fix, above the off hand.
+        for (line, word) in self.warnings.iter().take(3).enumerate() {
+            c.word(1, 1 + line as i32 * 7, word, [255, 150, 40, 255]);
         }
         // The off hand, then the nine hotbar slots.
         c.slot(0, 23, false);
@@ -334,6 +347,24 @@ const DIGITS: [[&str; 5]; 10] = [
     ["###", "#.#", "###", "..#", "###"],
 ];
 
+/// The few letters the warnings use, 3x5.
+fn letter(c: u8) -> Option<[&'static str; 5]> {
+    Some(match c {
+        b'C' => ["###", "#..", "#..", "#..", "###"],
+        b'D' => ["##.", "#.#", "#.#", "#.#", "##."],
+        b'F' => ["###", "#..", "##.", "#..", "#.."],
+        b'I' => ["###", ".#.", ".#.", ".#.", "###"],
+        b'N' => ["#.#", "###", "###", "#.#", "#.#"],
+        b'P' => ["##.", "#.#", "##.", "#..", "#.."],
+        b'S' => ["###", "#..", "###", "..#", "###"],
+        b'T' => ["###", ".#.", ".#.", ".#.", ".#."],
+        b'V' => ["#.#", "#.#", "#.#", "#.#", ".#."],
+        b'Y' => ["#.#", "#.#", ".#.", ".#.", ".#."],
+        b'0'..=b'9' => DIGITS[(c - b'0') as usize],
+        _ => return None,
+    })
+}
+
 struct Canvas {
     width: u32,
     height: u32,
@@ -419,6 +450,18 @@ impl Canvas {
             self.fill(x + 1, y + 20, 20, 1, edge);
             self.fill(x + 1, y + 1, 1, 20, edge);
             self.fill(x + 20, y + 1, 1, 20, edge);
+        }
+    }
+
+    /// A short upper-case word, top-left at (`x`, `y`), with a shadow.
+    fn word(&mut self, x: i32, y: i32, text: &str, rgba: [u8; 4]) {
+        let mut at = x;
+        for c in text.bytes() {
+            if let Some(glyph) = letter(c) {
+                self.shape(at + 1, y + 1, &glyph, [0, 0, 0, 255], 0..3);
+                self.shape(at, y, &glyph, rgba, 0..3);
+            }
+            at += 4;
         }
     }
 

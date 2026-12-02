@@ -17,13 +17,20 @@ le launcher Horizon.
   au contrôleur (ou à la tête), attaque/utilisation aux gâchettes, saut, accroupi, sprint,
   inventaire, lâcher, changer de main, barre d'objets aux grips, recentrage.
 - **Pointeurs** des contrôleurs dessinés dans le monde (avec test de profondeur).
+- **HUD VR** : cœurs (et cœurs d'absorption), armure, faim, air sous l'eau, barre d'objets avec
+  la case sélectionnée et les quantités, main secondaire. Panneau flottant sous le regard (il suit
+  la tête quand on tourne) ou au poignet gauche (`hud=wrist`).
 - **Miroir** : la fenêtre du PC montre ce que voit le casque.
 - Profils de bindings : Meta Quest (Touch), Valve Index, HTC Vive, contrôleur générique Khronos.
 
 ## Pas encore (limites connues)
 
-- **Menus et HUD ne s'affichent pas dans le casque** : l'API de mods d'Horizon ne donne pas encore
-  accès à l'image de l'interface. Les menus (inventaire, pause, chat…) restent sur l'écran du PC.
+- **Les menus ne s'affichent pas dans le casque** : l'API de mods d'Horizon ne donne pas encore
+  accès à l'image de l'interface. Les menus (inventaire, pause, chat…) restent sur l'écran du PC ;
+  le HUD VR est dessiné par le mod lui-même.
+- La barre d'objets du HUD VR se remplit au fur et à mesure : l'API client ne lit pas chaque case,
+  le mod apprend l'objet d'une case quand elle est sélectionnée (passe une fois sur les 9 cases).
+  Les icônes viennent des textures de ton jeu ; un objet sans texture trouvée a un carré coloré.
 - Pas de marche physique « roomscale » : on se déplace au stick, la tête ne fait que pencher.
 - La visée part des yeux du joueur dans la direction du contrôleur (pas de la main elle-même).
 - Pas de bras ni de mains modélisés, pas de ciel/nuages/particules dans les vues des yeux (limite
@@ -104,6 +111,7 @@ gauche sur Quest) pour aligner ta position.
 | `max_lean` | `0.6` | distance max de la tête au joueur (blocs) |
 | `show_controllers` | `true` | dessiner les pointeurs |
 | `mirror_to_desktop` | `true` | la fenêtre PC montre la vue du casque |
+| `hud` | `view` | HUD VR : `view` (sous le regard), `wrist` (poignet gauche) ou `off` |
 | `openxr_loader` | — | chemin de `openxr_loader.dll` si introuvable |
 
 Le loader OpenXR est cherché à côté du jeu, dans le `PATH`, puis dans SteamVR.

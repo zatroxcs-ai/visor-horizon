@@ -28,8 +28,17 @@ pub struct Config {
     pub show_controllers: bool,
     /// The desktop window shows the headset's view (else the player's usual view).
     pub mirror_to_desktop: bool,
+    /// Where the VR HUD floats: `view` (below the eyes), `wrist` (on the off-hand controller) or `off`.
+    pub hud: HudMode,
     /// The OpenXR loader to load, when not found next to the game or on PATH.
     pub openxr_loader: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HudMode {
+    View,
+    Wrist,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +60,7 @@ impl Default for Config {
             max_lean: 0.6,
             show_controllers: true,
             mirror_to_desktop: true,
+            hud: HudMode::View,
             openxr_loader: None,
         }
     }
@@ -75,6 +85,8 @@ resolution_scale=1.0
 max_lean=0.6
 show_controllers=true
 mirror_to_desktop=true
+# The VR HUD (health, food, hotbar): view | wrist | off
+hud=view
 # Full path to openxr_loader.dll, if the game can't find one.
 #openxr_loader=C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\openxr_loader.dll
 ";
@@ -134,6 +146,13 @@ pub fn parse(text: &str) -> Config {
             "max_lean" => config.max_lean = number(0.6).clamp(0.0, 4.0),
             "show_controllers" => config.show_controllers = flag(true),
             "mirror_to_desktop" => config.mirror_to_desktop = flag(true),
+            "hud" => {
+                config.hud = match value {
+                    "wrist" | "hand" => HudMode::Wrist,
+                    "off" | "none" | "false" => HudMode::Off,
+                    _ => HudMode::View,
+                }
+            }
             "openxr_loader" if !value.is_empty() => config.openxr_loader = Some(value.into()),
             _ => {}
         }

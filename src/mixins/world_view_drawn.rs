@@ -233,6 +233,190 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
         drop(pass);
     }
 
+    // The HUD panel, over everything in the eye's picture.
+    let hud_texture = ::mod_visor::gpu_get("visor/hud_texture")
+        .and_then(|kept| kept.downcast_ref::<wgpu::Texture>().cloned());
+    if let Some(hud) = ::mod_visor::hud_frame(camera, hud_texture.is_none()) {
+        let size = wgpu::Extent3d {
+            width: ::mod_visor::HUD_WIDTH,
+            height: ::mod_visor::HUD_HEIGHT,
+            depth_or_array_layers: 1,
+        };
+        let texture = match hud_texture {
+            Some(texture) => texture,
+            None => {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("Visor HUD"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    // The world picture is in gamma space: the panel's colours go in as they are.
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                ::mod_visor::gpu_put("visor/hud_texture", ::std::sync::Arc::new(texture.clone()));
+                texture
+            }
+        };
+        if let Some(pixels) = &hud.pixels {
+            queue.write_texture(
+                texture.as_image_copy(),
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(::mod_visor::HUD_WIDTH * 4),
+                    rows_per_image: None,
+                },
+                size,
+            );
+        }
+        let pipeline_key = ::std::format!("visor/hud/{:?}", color_format);
+        let pipeline = match ::mod_visor::gpu_get(&pipeline_key)
+            .and_then(|kept| kept.downcast_ref::<wgpu::RenderPipeline>().cloned())
+        {
+            Some(pipeline) => pipeline,
+            None => {
+                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Visor HUD"),
+                    source: wgpu::ShaderSource::Wgsl(::mod_visor::HUD_WGSL.into()),
+                });
+                let attributes = [
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    },
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x2,
+                        offset: 12,
+                        shader_location: 1,
+                    },
+                ];
+                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("Visor HUD"),
+                    layout: None,
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs"),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: 20,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &attributes,
+                        })],
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: color_format,
+                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                ::mod_visor::gpu_put(&pipeline_key, ::std::sync::Arc::new(pipeline.clone()));
+                pipeline
+            }
+        };
+        let hud_sampler = match ::mod_visor::gpu_get("visor/hud_sampler")
+            .and_then(|kept| kept.downcast_ref::<wgpu::Sampler>().cloned())
+        {
+            Some(sampler) => sampler,
+            None => {
+                let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("Visor HUD"),
+                    address_mode_u: wgpu::AddressMode::ClampToEdge,
+                    address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    ..Default::default()
+                });
+                ::mod_visor::gpu_put("visor/hud_sampler", ::std::sync::Arc::new(sampler.clone()));
+                sampler
+            }
+        };
+        let get_buffer = |key: ::std::string::String, size: u64, usage: wgpu::BufferUsages| {
+            match ::mod_visor::gpu_get(&key)
+                .and_then(|kept| kept.downcast_ref::<wgpu::Buffer>().cloned())
+            {
+                Some(buffer) => buffer,
+                None => {
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Visor HUD"),
+                        size,
+                        usage,
+                        mapped_at_creation: false,
+                    });
+                    ::mod_visor::gpu_put(&key, ::std::sync::Arc::new(buffer.clone()));
+                    buffer
+                }
+            }
+        };
+        let vertex_bytes = ::mod_visor::float_bytes(&hud.vertices);
+        let vertices = get_buffer(
+            ::std::format!("visor/hud_vertices/{}", eye),
+            256,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
+        let hud_camera = get_buffer(
+            ::std::format!("visor/hud_camera/{}", eye),
+            64,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        if vertex_bytes.len() as u64 <= 256 {
+            queue.write_buffer(&vertices, 0, &vertex_bytes);
+            queue.write_buffer(
+                &hud_camera,
+                0,
+                &::mod_visor::float_bytes(&view.view_proj.to_cols_array()),
+            );
+            let texture_view = texture.create_view(&Default::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Visor HUD"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: hud_camera.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&texture_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&hud_sampler),
+                    },
+                ],
+            });
+            let mut pass = view.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Visor HUD"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..vertex_bytes.len() as u64));
+            pass.draw(0..(vertex_bytes.len() / 20) as u32, 0..1);
+            drop(pass);
+        }
+    }
+
     // The eye's picture into its swapchain image, cropped to the eye's field of view.
     let blit_key = ::std::format!("visor/blit/{:?}", format);
     let blit = match ::mod_visor::gpu_get(&blit_key)

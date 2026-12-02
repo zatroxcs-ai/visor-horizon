@@ -11,18 +11,20 @@
 //! with plain values only.
 
 mod config;
+mod hud;
 mod input;
 mod math;
 mod vr;
 
 use mod_api::{
-    CameraPoseEvent, ClientHost, ClientTickPreEvent, FlipFrameEvent, Hooks, MovementInputEvent,
-    RenderFramePreEvent,
+    CameraPoseEvent, ClientHost, ClientTickPreEvent, FlipFrameEvent, HealthHudEvent, Hooks,
+    MovementInputEvent, RenderFramePreEvent,
 };
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub use vr::{EYE_VIEW_IDS, EyeTarget, PROBE_VIEW_ID, VIEW_BASE, ViewRequest};
+pub use hud::{HEIGHT as HUD_HEIGHT, WIDTH as HUD_WIDTH};
+pub use vr::{EYE_VIEW_IDS, EyeTarget, HudFrame, PROBE_VIEW_ID, VIEW_BASE, ViewRequest};
 use vr::{HostAction, Vr};
 
 static STATE: Mutex<Option<Vr>> = Mutex::new(None);
@@ -82,6 +84,11 @@ pub fn eye_target(id: u64, camera: [f64; 3]) -> Option<EyeTarget> {
 /// The eye's picture was copied into its image.
 pub fn eye_encoded(eye: usize) {
     with_vr(|vr| vr.eye_encoded(eye));
+}
+
+/// The HUD panel as eye camera `camera` sees it; `need_pixels` when the mixin has no texture yet.
+pub fn hud_frame(camera: [f64; 3], need_pixels: bool) -> Option<HudFrame> {
+    with_vr(|vr| vr.hud_frame(camera, need_pixels))
 }
 
 /// A GPU object a mixin keeps between frames (a pipeline, a buffer, a wrapped image).
@@ -166,6 +173,34 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Draws the HUD panel: a textured quad over the eye's picture, premultiplied alpha.
+pub const HUD_WGSL: &str = r#"
+struct Camera {
+    view_proj: mat4x4<f32>,
+};
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var panel: texture_2d<f32>;
+@group(0) @binding(2) var panel_sampler: sampler;
+
+struct Out {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> Out {
+    var out: Out;
+    out.position = camera.view_proj * vec4<f32>(position, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+@fragment
+fn fs(in: Out) -> @location(0) vec4<f32> {
+    return textureSample(panel, panel_sampler, in.uv);
+}
+"#;
+
 /// Bytes of floats, for buffer uploads from the mixins.
 pub fn float_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
@@ -225,10 +260,30 @@ impl Hooks for Mod {
                 HostAction::Click { mapping } => {
                     host.click_mapping(mapping).map_err(|e| format!("{e:?}"))
                 }
+                HostAction::SelectSlot { slot } => host
+                    .select_hotbar_slot(*slot)
+                    .map_err(|e| format!("{e:?}")),
             };
             // Outside a world these are refused; nothing to report.
             let _ = result;
         }
+        read_player(host);
+    }
+
+    /// The game's health HUD numbers, for the VR HUD (Horizon still draws its own).
+    fn health_hud(&self, _: &dyn ClientHost, event: &mut HealthHudEvent<'_>) {
+        let inputs = &event.inputs;
+        let vitals = hud::Vitals {
+            health: inputs.health,
+            max_health: inputs.max_health,
+            absorption: inputs.absorption,
+            armor: inputs.armor,
+            food: inputs.food,
+            air: inputs.air,
+            max_air: inputs.max_air,
+            under_water: inputs.under_water,
+        };
+        with_vr(|vr| vr.hud.set_vitals(vitals));
     }
 
     /// The left stick walks, at its tilt.
@@ -237,5 +292,47 @@ impl Hooks for Mod {
             event.forward = forward;
             event.strafe = strafe;
         }
+    }
+}
+
+/// The local player's hotbar selection and hands, and icons for items the HUD hasn't seen.
+fn read_player(host: &mut dyn ClientHost) {
+    let Some(player) = host.local_player() else {
+        return;
+    };
+    let living = mod_api::LivingRef::new(player.entity());
+    let selected = host.player_selected_slot(player).unwrap_or(0);
+    let main = host
+        .living_hand_item(living, mod_api::Hand::Main)
+        .map(|stack| hud::Shown {
+            id: host.item_key_id(stack.item()),
+            count: stack.count(),
+        });
+    let off = host
+        .living_hand_item(living, mod_api::Hand::Off)
+        .map(|stack| hud::Shown {
+            id: host.item_key_id(stack.item()),
+            count: stack.count(),
+        });
+    let inventory: Option<Vec<String>> = host
+        .player_inventory(player)
+        .map(|stacks| stacks.iter().map(|s| host.item_key_id(s.item())).collect());
+    let missing = with_vr(|vr| {
+        vr.hud.set_player(selected, main, off, inventory.as_deref());
+        vr.hud.missing_icons()
+    });
+    for id in missing {
+        let names = hud::icon_textures(&id);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let sprite = host.texture_sprites(&names).into_iter().flatten().next();
+        let pixels = sprite
+            .and_then(|sprite| host.sprite_pixels(&[sprite]).ok())
+            .and_then(|mut all| all.pop().flatten())
+            .and_then(|rgba| hud::icon_from_sprite(&rgba));
+        let icon = match pixels {
+            Some(pixels) => hud::Icon::Pixels(pixels),
+            None => hud::Icon::Swatch(hud::swatch(&id)),
+        };
+        with_vr(|vr| vr.hud.set_icon(id, icon));
     }
 }

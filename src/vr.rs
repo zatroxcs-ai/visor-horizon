@@ -15,7 +15,8 @@
 //! 5. `flip_frame` ([`Vr::frame_flipped`]): the frame was submitted, so the images are released
 //!    and the frame ends with the projection layer.
 
-use crate::config::{Aim, Config};
+use crate::config::{Aim, Config, HudMode};
+use crate::hud::Hud;
 use crate::input::{Actions, Button, InputFrame};
 use crate::math::{self, V3};
 use openxr as xr;
@@ -71,6 +72,16 @@ pub enum HostAction {
     Rotate { yaw: f32, pitch: f32 },
     Hold { mapping: &'static str, down: bool },
     Click { mapping: String },
+    SelectSlot { slot: u8 },
+}
+
+/// The HUD panel for one eye: its picture when it must be uploaded, and its quad.
+#[derive(Clone, Debug)]
+pub struct HudFrame {
+    /// RGBA8 rows of [`crate::hud::WIDTH`] x [`crate::hud::HEIGHT`], premultiplied.
+    pub pixels: Option<Vec<u8>>,
+    /// Two camera-relative triangles: x, y, z, u, v per vertex.
+    pub vertices: Vec<f32>,
 }
 
 struct EyeSwap {
@@ -133,7 +144,11 @@ pub struct Vr {
     input: InputFrame,
     previous: InputFrame,
     turn_latched: bool,
-    hotbar: u8,
+    pub hud: Hud,
+    hud_uploaded: u64,
+    /// The view HUD's yaw in tracking space (radians about +Y), following the head lazily.
+    hud_yaw: Option<f32>,
+    hud_follow: bool,
     /// The yaw the player was last turned to, for walking relative to it.
     player_yaw: Option<f32>,
     /// The walk this frame, a world direction scaled by the stick.
@@ -159,7 +174,10 @@ impl Vr {
             input: InputFrame::default(),
             previous: InputFrame::default(),
             turn_latched: false,
-            hotbar: 0,
+            hud: Hud::default(),
+            hud_uploaded: 0,
+            hud_yaw: None,
+            hud_follow: false,
             player_yaw: None,
             walk: [0.0; 3],
             last_frame: None,
@@ -433,6 +451,20 @@ impl Vr {
             self.ref_head = head.0;
             self.calibrated = true;
             self.recenter = false;
+            self.hud_yaw = None;
+        }
+        // The view HUD turns with the head only once the head has turned away from it.
+        let facing = math::rotate(head.1, [0.0, 0.0, -1.0]);
+        let head_yaw = (-facing[0]).atan2(-facing[2]);
+        match self.hud_yaw {
+            None => self.hud_yaw = Some(head_yaw),
+            Some(yaw) => {
+                let turn = math::wrap_degrees((head_yaw - yaw).to_degrees()).to_radians();
+                if self.hud_follow || turn.abs() > 0.6 {
+                    self.hud_follow = turn.abs() > 0.05;
+                    self.hud_yaw = Some(yaw + turn * 0.1);
+                }
+            }
         }
         // Keep the head within reach of the player's body: lean, don't walk through walls.
         let head_world = math::to_world(
@@ -582,6 +614,78 @@ impl Vr {
         out
     }
 
+    /// The HUD panel as eye view `camera` sees it; its picture when `need_pixels` or changed.
+    pub fn hud_frame(&mut self, camera: [f64; 3], need_pixels: bool) -> Option<HudFrame> {
+        if self.config.hud == HudMode::Off || !self.active() {
+            return None;
+        }
+        let vanilla = self.vanilla?;
+        // Only where the game draws its own health HUD: in a world, not under F1.
+        self.hud.vitals?;
+        let frame = self.frame.as_ref()?;
+        if frame.views.len() != 2 {
+            return None;
+        }
+        let head = head_pose(&frame.views);
+        let (center, right, up, width) = match self.config.hud {
+            HudMode::Wrist => {
+                let pose = self.input.aim[1 - self.main_hand()]?;
+                let o = pose.orientation;
+                let q = [o.x, o.y, o.z, o.w];
+                let p = [pose.position.x, pose.position.y, pose.position.z];
+                // Lying on the controller, read along it.
+                let right = math::rotate(q, [1.0, 0.0, 0.0]);
+                let along = math::rotate(q, [0.0, 0.0, -1.0]);
+                let lift = math::rotate(q, [0.0, 1.0, 0.0]);
+                let center = math::add(math::add(p, math::scale(lift, 0.035)), math::scale(along, -0.03));
+                (center, right, along, 0.16)
+            }
+            _ => {
+                let a = self.hud_yaw.unwrap_or(0.0);
+                let forward = [-a.sin(), 0.0, -a.cos()];
+                let right = [a.cos(), 0.0, -a.sin()];
+                // Below the eyes, leaning back like a page on a desk.
+                let tilt = 40f32.to_radians();
+                let up = math::add(math::scale([0.0, 1.0, 0.0], tilt.cos()), math::scale(forward, tilt.sin()));
+                let center = math::add(math::add(head.0, math::scale(forward, 0.55)), [0.0, -0.32, 0.0]);
+                (center, right, up, 0.34)
+            }
+        };
+        let height = width * crate::hud::HEIGHT as f32 / crate::hud::WIDTH as f32;
+        let corner = |x: f32, y: f32| -> [f32; 3] {
+            let at = math::add(
+                center,
+                math::add(math::scale(right, x * width / 2.0), math::scale(up, y * height / 2.0)),
+            );
+            let world = self.place(at, vanilla.eye);
+            [
+                (world[0] - camera[0]) as f32,
+                (world[1] - camera[1]) as f32,
+                (world[2] - camera[2]) as f32,
+            ]
+        };
+        let (tl, tr, bl, br) = (corner(-1.0, 1.0), corner(1.0, 1.0), corner(-1.0, -1.0), corner(1.0, -1.0));
+        let mut vertices = Vec::with_capacity(30);
+        for (p, uv) in [
+            (tl, [0.0, 0.0]),
+            (bl, [0.0, 1.0]),
+            (br, [1.0, 1.0]),
+            (tl, [0.0, 0.0]),
+            (br, [1.0, 1.0]),
+            (tr, [1.0, 0.0]),
+        ] {
+            vertices.extend_from_slice(&[p[0], p[1], p[2], uv[0], uv[1]]);
+        }
+        let pixels = if need_pixels || self.hud.changed_since(self.hud_uploaded) {
+            let picture = self.hud.picture().to_vec();
+            self.hud_uploaded = self.hud.version;
+            Some(picture)
+        } else {
+            None
+        };
+        Some(HudFrame { pixels, vertices })
+    }
+
     // ---- Controls --------------------------------------------------------------------------
 
     fn main_hand(&self) -> usize {
@@ -684,10 +788,8 @@ impl Vr {
             0
         };
         if step != 0 {
-            self.hotbar = (self.hotbar + step) % 9;
-            actions.push(HostAction::Click {
-                mapping: format!("key.hotbar.{}", self.hotbar + 1),
-            });
+            let slot = (self.hud.selected + step) % 9;
+            actions.push(HostAction::SelectSlot { slot: slot as u8 });
         }
         actions
     }

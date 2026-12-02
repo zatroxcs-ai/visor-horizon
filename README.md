@@ -20,21 +20,24 @@ le launcher Horizon.
 - **HUD VR** : cœurs (et cœurs d'absorption), armure, faim, air sous l'eau, barre d'objets avec
   la case sélectionnée et les quantités, main secondaire. Panneau flottant sous le regard (il suit
   la tête quand on tourne) ou au poignet gauche (`hud=wrist`).
+- **Menus dans le casque** : pause, options, inventaire, coffres, établi, chat… s'affichent sur un
+  écran flottant devant toi dès qu'ils s'ouvrent. La manette principale sert de souris : tu
+  pointes, gâchette = clic gauche, gâchette secondaire = clic droit, stick droit haut/bas =
+  défiler.
 - **Miroir** : la fenêtre du PC montre ce que voit le casque.
 - Profils de bindings : Meta Quest (Touch), Valve Index, HTC Vive, contrôleur générique Khronos.
 
 ## Pas encore (limites connues)
 
-- **Les menus ne s'affichent pas dans le casque** : l'API de mods d'Horizon ne donne pas encore
-  accès à l'image de l'interface. Les menus (inventaire, pause, chat…) restent sur l'écran du PC ;
-  le HUD VR est dessiné par le mod lui-même.
+- Les menus sont une **capture de la fenêtre du jeu** (l'API d'Horizon n'expose pas encore
+  l'image de l'interface) : ils n'apparaissent qu'une fois dans un monde, pas sur l'écran titre.
+  Taper du texte (chat, panneaux) demande le clavier du PC.
 - La barre d'objets du HUD VR est exacte en **solo** (lue sur le serveur intégré). Sur un serveur
   distant, l'API client ne lit pas chaque case : le mod apprend l'objet d'une case quand elle est
   sélectionnée. Les icônes viennent du jar de ton Minecraft 26.3 (option `minecraft_jar` si
   introuvable).
 - **Objets au sol invisibles dans le casque** : les vues supplémentaires d'Horizon ne dessinent que
   les entités de base, pas les objets lâchés (dessinés dans une autre passe).
-- **Inventaire** : Y (ou B gauche sur Index) ouvre l'inventaire, mais sur l'écran du PC seulement.
 - Pas de marche physique « roomscale » : on se déplace au stick, la tête ne fait que pencher.
 - La visée part des yeux du joueur dans la direction du contrôleur (pas de la main elle-même).
 - Pas de bras ni de mains modélisés, pas de ciel/nuages/particules dans les vues des yeux (limite
@@ -111,7 +114,11 @@ gauche sur Quest) pour aligner ta position.
 | Lâcher l'objet | X | A gauche | — |
 | Changer de main | clic stick droit | clic stick droit | — |
 | Objet suivant / précédent | grip droit / gauche | grip droit / gauche | grip droit / gauche |
-| Recentrer | menu gauche | pression pavé gauche | menu gauche |
+| Pause / retour (Échap) | menu gauche (appui court) | pression pavé gauche | menu gauche |
+| Recentrer | menu gauche (appui long) | pression pavé gauche (long) | menu gauche (long) |
+| *Dans un menu* : cliquer | gâchette droite / gauche | gâchettes | gâchettes |
+| *Dans un menu* : défiler | stick droit haut/bas | stick droit | pavé droit |
+| *Dans un menu* : fermer | Y ou menu gauche | B gauche | menu droit |
 
 `left_handed=true` inverse les rôles des mains.
 

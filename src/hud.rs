@@ -53,7 +53,7 @@ pub struct Hud {
     server: Option<(std::time::Instant, Vec<(u32, Shown)>)>,
     /// Bumps whenever the picture changes.
     pub version: u64,
-    picture: Vec<u8>,
+    picture: std::sync::Arc<Vec<u8>>,
     dirty: bool,
 }
 
@@ -156,13 +156,13 @@ impl Hud {
     }
 
     /// The picture, composed again when something changed.
-    pub fn picture(&mut self) -> &[u8] {
+    pub fn picture(&mut self) -> std::sync::Arc<Vec<u8>> {
         if self.dirty || self.picture.is_empty() {
             self.dirty = false;
-            self.picture = self.compose();
+            self.picture = std::sync::Arc::new(self.compose());
             self.version += 1;
         }
-        &self.picture
+        self.picture.clone()
     }
 
     /// Whether the picture changed since `version`.

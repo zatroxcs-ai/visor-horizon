@@ -8,12 +8,12 @@ Objectif : la parité avec Visor, c'est-à-dire tout Minecraft jouable dans le c
 - Contrôleurs Quest / Index / Vive : marcher, tourner, attaquer, utiliser, sauter, s'accroupir…
 - HUD VR : cœurs, armure, faim, air, barre d'objets exacte en solo, icônes du jar
 - Avertissements de réglages (`VSYNC`, `FPS`, `DIST`)
+- Menus du jeu dans le casque (capture de la fenêtre + manette comme souris), pause au bouton menu
 
 ## Faisable dans le mod
 
 | Fonction | Comment | Limite |
 |---|---|---|
-| **Menus du jeu dans le casque** (pause, options, inventaire, coffres, établi, chat) | Le mod capture l'image de la fenêtre du jeu quand un menu est ouvert, l'affiche sur un écran flottant, et la manette sert de souris (pointeur + gâchette = clic) | Copie d'image côté CPU tant qu'un menu est ouvert (coût modéré) |
 | **Paramètres VR en jeu** | Les options de `visor.properties` exposées dans les réglages de mods d'Horizon (visibles dans le casque une fois les menus en VR) | — |
 | **Fissures quand un bloc se casse** | Hook `block_break_progress_update` + textures `destroy_stage_0..9` du jar, dessinées sur le bloc dans chaque œil | — |
 | **Objet tenu dans la main** | L'icône de l'objet tenu dessinée à la place de la manette | Plat, pas en 3D |

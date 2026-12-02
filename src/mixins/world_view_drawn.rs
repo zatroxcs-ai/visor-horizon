@@ -233,20 +233,23 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
         drop(pass);
     }
 
-    // The HUD panel, over everything in the eye's picture.
-    let hud_texture = ::mod_visor::gpu_get("visor/hud_texture")
-        .and_then(|kept| kept.downcast_ref::<wgpu::Texture>().cloned());
-    if let Some(hud) = ::mod_visor::hud_frame(camera, hud_texture.is_none()) {
+    // The panels (the HUD, or a menu's screen), over everything in the eye's picture.
+    for panel in ::mod_visor::panels(camera) {
         let size = wgpu::Extent3d {
-            width: ::mod_visor::HUD_WIDTH,
-            height: ::mod_visor::HUD_HEIGHT,
+            width: panel.width,
+            height: panel.height,
             depth_or_array_layers: 1,
         };
-        let texture = match hud_texture {
+        let texture_key = ::std::format!("visor/panel/{}", panel.key);
+        let version_key = ::std::format!("visor/panel/{}/version", panel.key);
+        let kept = ::mod_visor::gpu_get(&texture_key)
+            .and_then(|kept| kept.downcast_ref::<wgpu::Texture>().cloned())
+            .filter(|t| t.width() == panel.width && t.height() == panel.height);
+        let texture = match kept {
             Some(texture) => texture,
             None => {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Visor HUD"),
+                    label: Some("Visor panel"),
                     size,
                     mip_level_count: 1,
                     sample_count: 1,
@@ -256,30 +259,37 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
-                ::mod_visor::gpu_put("visor/hud_texture", ::std::sync::Arc::new(texture.clone()));
+                ::mod_visor::gpu_put(&texture_key, ::std::sync::Arc::new(texture.clone()));
+                ::mod_visor::gpu_put(&version_key, ::std::sync::Arc::new(0u64));
                 texture
             }
         };
-        if let Some(pixels) = &hud.pixels {
+        let uploaded = ::mod_visor::gpu_get(&version_key)
+            .and_then(|kept| kept.downcast_ref::<u64>().copied())
+            .unwrap_or(0);
+        if uploaded != panel.version
+            && panel.pixels.len() == (panel.width * panel.height * 4) as usize
+        {
             queue.write_texture(
                 texture.as_image_copy(),
-                pixels,
+                &panel.pixels,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(::mod_visor::HUD_WIDTH * 4),
+                    bytes_per_row: Some(panel.width * 4),
                     rows_per_image: None,
                 },
                 size,
             );
+            ::mod_visor::gpu_put(&version_key, ::std::sync::Arc::new(panel.version));
         }
-        let pipeline_key = ::std::format!("visor/hud/{:?}", color_format);
+        let pipeline_key = ::std::format!("visor/panel_pipeline/{:?}", color_format);
         let pipeline = match ::mod_visor::gpu_get(&pipeline_key)
             .and_then(|kept| kept.downcast_ref::<wgpu::RenderPipeline>().cloned())
         {
             Some(pipeline) => pipeline,
             None => {
                 let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("Visor HUD"),
+                    label: Some("Visor panel"),
                     source: wgpu::ShaderSource::Wgsl(::mod_visor::HUD_WGSL.into()),
                 });
                 let attributes = [
@@ -295,7 +305,7 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
                     },
                 ];
                 let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("Visor HUD"),
+                    label: Some("Visor panel"),
                     layout: None,
                     vertex: wgpu::VertexState {
                         module: &shader,
@@ -327,18 +337,27 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
                 pipeline
             }
         };
-        let hud_sampler = match ::mod_visor::gpu_get("visor/hud_sampler")
+        // Pixel art (the HUD) stays sharp; a menu's screen is smoothed.
+        let sampler_key = ::std::format!("visor/panel_sampler/{}", panel.key);
+        let panel_sampler = match ::mod_visor::gpu_get(&sampler_key)
             .and_then(|kept| kept.downcast_ref::<wgpu::Sampler>().cloned())
         {
             Some(sampler) => sampler,
             None => {
+                let filter = if panel.key == "hud" {
+                    wgpu::FilterMode::Nearest
+                } else {
+                    wgpu::FilterMode::Linear
+                };
                 let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("Visor HUD"),
+                    label: Some("Visor panel"),
                     address_mode_u: wgpu::AddressMode::ClampToEdge,
                     address_mode_v: wgpu::AddressMode::ClampToEdge,
+                    mag_filter: filter,
+                    min_filter: filter,
                     ..Default::default()
                 });
-                ::mod_visor::gpu_put("visor/hud_sampler", ::std::sync::Arc::new(sampler.clone()));
+                ::mod_visor::gpu_put(&sampler_key, ::std::sync::Arc::new(sampler.clone()));
                 sampler
             }
         };
@@ -349,7 +368,7 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
                 Some(buffer) => buffer,
                 None => {
                     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Visor HUD"),
+                        label: Some("Visor panel"),
                         size,
                         usage,
                         mapped_at_creation: false,
@@ -359,62 +378,63 @@ fn visor_world_view_drawn(view: &mut WorldViewDrawn<'_>) {
                 }
             }
         };
-        let vertex_bytes = ::mod_visor::float_bytes(&hud.vertices);
+        let vertex_bytes = ::mod_visor::float_bytes(&panel.vertices);
+        if vertex_bytes.len() as u64 > 256 {
+            continue;
+        }
         let vertices = get_buffer(
-            ::std::format!("visor/hud_vertices/{}", eye),
+            ::std::format!("visor/panel_vertices/{}/{}", panel.key, eye),
             256,
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         );
-        let hud_camera = get_buffer(
-            ::std::format!("visor/hud_camera/{}", eye),
+        let panel_camera = get_buffer(
+            ::std::format!("visor/panel_camera/{}/{}", panel.key, eye),
             64,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        if vertex_bytes.len() as u64 <= 256 {
-            queue.write_buffer(&vertices, 0, &vertex_bytes);
-            queue.write_buffer(
-                &hud_camera,
-                0,
-                &::mod_visor::float_bytes(&view.view_proj.to_cols_array()),
-            );
-            let texture_view = texture.create_view(&Default::default());
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Visor HUD"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: hud_camera.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&texture_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&hud_sampler),
-                    },
-                ],
-            });
-            let mut pass = view.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Visor HUD"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.set_vertex_buffer(0, vertices.slice(..vertex_bytes.len() as u64));
-            pass.draw(0..(vertex_bytes.len() / 20) as u32, 0..1);
-            drop(pass);
-        }
+        queue.write_buffer(&vertices, 0, &vertex_bytes);
+        queue.write_buffer(
+            &panel_camera,
+            0,
+            &::mod_visor::float_bytes(&view.view_proj.to_cols_array()),
+        );
+        let texture_view = texture.create_view(&Default::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Visor panel"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: panel_camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&texture_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&panel_sampler),
+                },
+            ],
+        });
+        let mut pass = view.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Visor panel"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..vertex_bytes.len() as u64));
+        pass.draw(0..(vertex_bytes.len() / 20) as u32, 0..1);
+        drop(pass);
     }
 
     // The eye's picture into its swapchain image, cropped to the eye's field of view.

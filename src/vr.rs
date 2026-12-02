@@ -73,15 +73,46 @@ pub enum HostAction {
     Hold { mapping: &'static str, down: bool },
     Click { mapping: String },
     SelectSlot { slot: u8 },
+    /// Mouse or keys for the game's window, sent at once (menus).
+    Window(crate::win::Input),
 }
 
-/// The HUD panel for one eye: its picture when it must be uploaded, and its quad.
+/// A flat picture floating in the world, drawn over each eye's picture: the HUD or a menu.
 #[derive(Clone, Debug)]
-pub struct HudFrame {
-    /// RGBA8 rows of [`crate::hud::WIDTH`] x [`crate::hud::HEIGHT`], premultiplied.
-    pub pixels: Option<Vec<u8>>,
+pub struct Panel {
+    /// The mixin's name for its texture.
+    pub key: &'static str,
+    pub width: u32,
+    pub height: u32,
+    /// Changes whenever `pixels` does: the mixin uploads only then.
+    pub version: u64,
+    /// RGBA8 rows, premultiplied.
+    pub pixels: Arc<Vec<u8>>,
     /// Two camera-relative triangles: x, y, z, u, v per vertex.
     pub vertices: Vec<f32>,
+}
+
+/// A menu's screen, fixed in tracking space while the menu is open.
+struct Menu {
+    center: V3,
+    right: V3,
+    up: V3,
+    width: f32,
+    image: Option<MenuImage>,
+    /// Where the main hand points on it, 0..1 across and down.
+    pointer: Option<[f32; 2]>,
+    last_pixel: Option<(i32, i32)>,
+    left: bool,
+    right_button: bool,
+}
+
+struct MenuImage {
+    width: u32,
+    height: u32,
+    /// The window's client size the picture was taken at.
+    window: (u32, u32),
+    pixels: Arc<Vec<u8>>,
+    version: u64,
 }
 
 struct EyeSwap {
@@ -145,7 +176,14 @@ pub struct Vr {
     previous: InputFrame,
     turn_latched: bool,
     pub hud: Hud,
-    hud_uploaded: u64,
+    menu: Option<Menu>,
+    menu_version: u64,
+    /// The head's last tracked place and orientation, for placing a menu as it opens.
+    last_head: Option<(V3, math::Q)>,
+    /// When the menu button went down: a short press is Escape, a long one recentres.
+    menu_button_since: Option<Instant>,
+    recentred_this_press: bool,
+    next_wheel: Option<Instant>,
     /// The view HUD's yaw in tracking space (radians about +Y), following the head lazily.
     hud_yaw: Option<f32>,
     hud_follow: bool,
@@ -177,7 +215,12 @@ impl Vr {
             previous: InputFrame::default(),
             turn_latched: false,
             hud: Hud::default(),
-            hud_uploaded: 0,
+            menu: None,
+            menu_version: 0,
+            last_head: None,
+            menu_button_since: None,
+            recentred_this_press: false,
+            next_wheel: None,
             hud_yaw: None,
             hud_follow: false,
             player_yaw: None,
@@ -287,6 +330,11 @@ impl Vr {
             encoded: [false; 2],
             lean_fix: [0.0; 3],
         });
+        if let Some(frame) = &self.frame
+            && frame.views.len() == 2
+        {
+            self.last_head = Some(head_pose(&frame.views));
+        }
         self.previous = self.input;
         self.input = input;
         let now = Instant::now();
@@ -625,50 +673,15 @@ impl Vr {
         out
     }
 
-    /// The HUD panel as eye view `camera` sees it; its picture when `need_pixels` or changed.
-    pub fn hud_frame(&mut self, camera: [f64; 3], need_pixels: bool) -> Option<HudFrame> {
-        if self.config.hud == HudMode::Off || !self.active() {
-            return None;
-        }
-        let vanilla = self.vanilla?;
-        // Only where the game draws its own health HUD: in a world, not under F1.
-        self.hud.vitals?;
-        let frame = self.frame.as_ref()?;
-        if frame.views.len() != 2 {
-            return None;
-        }
-        let head = head_pose(&frame.views);
-        let (center, right, up, width) = match self.config.hud {
-            HudMode::Wrist => {
-                let pose = self.input.aim[1 - self.main_hand()]?;
-                let o = pose.orientation;
-                let q = [o.x, o.y, o.z, o.w];
-                let p = [pose.position.x, pose.position.y, pose.position.z];
-                // Lying on the controller, read along it.
-                let right = math::rotate(q, [1.0, 0.0, 0.0]);
-                let along = math::rotate(q, [0.0, 0.0, -1.0]);
-                let lift = math::rotate(q, [0.0, 1.0, 0.0]);
-                let center = math::add(math::add(p, math::scale(lift, 0.035)), math::scale(along, -0.03));
-                (center, right, along, 0.16)
-            }
-            _ => {
-                let a = self.hud_yaw.unwrap_or(0.0);
-                let forward = [-a.sin(), 0.0, -a.cos()];
-                let right = [a.cos(), 0.0, -a.sin()];
-                // Below the eyes, leaning back like a page on a desk.
-                let tilt = 40f32.to_radians();
-                let up = math::add(math::scale([0.0, 1.0, 0.0], tilt.cos()), math::scale(forward, tilt.sin()));
-                let center = math::add(math::add(head.0, math::scale(forward, 0.55)), [0.0, -0.32, 0.0]);
-                (center, right, up, 0.34)
-            }
-        };
-        let height = width * crate::hud::HEIGHT as f32 / crate::hud::WIDTH as f32;
+    /// A quad in tracking space as camera-relative triangles for an eye at `camera`.
+    #[allow(clippy::too_many_arguments)]
+    fn quad(&self, center: V3, right: V3, up: V3, width: f32, height: f32, camera: [f64; 3], anchor: [f64; 3]) -> Vec<f32> {
         let corner = |x: f32, y: f32| -> [f32; 3] {
             let at = math::add(
                 center,
                 math::add(math::scale(right, x * width / 2.0), math::scale(up, y * height / 2.0)),
             );
-            let world = self.place(at, vanilla.eye);
+            let world = self.place(at, anchor);
             [
                 (world[0] - camera[0]) as f32,
                 (world[1] - camera[1]) as f32,
@@ -687,14 +700,204 @@ impl Vr {
         ] {
             vertices.extend_from_slice(&[p[0], p[1], p[2], uv[0], uv[1]]);
         }
-        let pixels = if need_pixels || self.hud.changed_since(self.hud_uploaded) {
-            let picture = self.hud.picture().to_vec();
-            self.hud_uploaded = self.hud.version;
-            Some(picture)
-        } else {
-            None
+        vertices
+    }
+
+    /// The panels eye view `camera` draws: the open menu's screen, else the HUD.
+    pub fn panels(&mut self, camera: [f64; 3]) -> Vec<Panel> {
+        let mut panels = Vec::new();
+        if !self.active() {
+            return panels;
+        }
+        let Some(vanilla) = self.vanilla else {
+            return panels;
         };
-        Some(HudFrame { pixels, vertices })
+        if let Some(menu) = &self.menu {
+            if let Some(image) = &menu.image {
+                let height = menu.width * image.height as f32 / image.width as f32;
+                panels.push(Panel {
+                    key: "menu",
+                    width: image.width,
+                    height: image.height,
+                    version: image.version,
+                    pixels: image.pixels.clone(),
+                    vertices: self.quad(menu.center, menu.right, menu.up, menu.width, height, camera, vanilla.eye),
+                });
+            }
+            return panels;
+        }
+        // The HUD only where the game draws its own health HUD: in a world, not under F1.
+        if self.config.hud == HudMode::Off || self.hud.vitals.is_none() {
+            return panels;
+        }
+        let Some(frame) = self.frame.as_ref().filter(|f| f.views.len() == 2) else {
+            return panels;
+        };
+        let head = head_pose(&frame.views);
+        let geometry = match self.config.hud {
+            HudMode::Wrist => self.input.aim[1 - self.main_hand()].map(|pose| {
+                let o = pose.orientation;
+                let q = [o.x, o.y, o.z, o.w];
+                let p = [pose.position.x, pose.position.y, pose.position.z];
+                // Lying on the controller, read along it.
+                let right = math::rotate(q, [1.0, 0.0, 0.0]);
+                let along = math::rotate(q, [0.0, 0.0, -1.0]);
+                let lift = math::rotate(q, [0.0, 1.0, 0.0]);
+                let center = math::add(math::add(p, math::scale(lift, 0.035)), math::scale(along, -0.03));
+                (center, right, along, 0.16)
+            }),
+            _ => {
+                let a = self.hud_yaw.unwrap_or(0.0);
+                let forward = [-a.sin(), 0.0, -a.cos()];
+                let right = [a.cos(), 0.0, -a.sin()];
+                // Below the eyes, leaning back like a page on a desk.
+                let tilt = 40f32.to_radians();
+                let up = math::add(math::scale([0.0, 1.0, 0.0], tilt.cos()), math::scale(forward, tilt.sin()));
+                let center = math::add(math::add(head.0, math::scale(forward, 0.55)), [0.0, -0.32, 0.0]);
+                Some((center, right, up, 0.34))
+            }
+        };
+        let Some((center, right, up, width)) = geometry else {
+            return panels;
+        };
+        let height = width * crate::hud::HEIGHT as f32 / crate::hud::WIDTH as f32;
+        let vertices = self.quad(center, right, up, width, height, camera, vanilla.eye);
+        let pixels = self.hud.picture();
+        panels.push(Panel {
+            key: "hud",
+            width: crate::hud::WIDTH,
+            height: crate::hud::HEIGHT,
+            version: self.hud.version,
+            pixels,
+            vertices,
+        });
+        panels
+    }
+
+    // ---- Menus -----------------------------------------------------------------------------
+
+    /// Whether the game has a screen open (a menu, the inventory, a container, chat...).
+    pub fn set_menu_open(&mut self, open: bool) {
+        if open == self.menu.is_some() {
+            return;
+        }
+        if !open {
+            self.menu = None;
+            return;
+        }
+        let Some((head, q)) = self.last_head else {
+            return;
+        };
+        // In front of the head, upright, facing it.
+        let facing = math::rotate(q, [0.0, 0.0, -1.0]);
+        let a = (-facing[0]).atan2(-facing[2]);
+        let forward = [-a.sin(), 0.0, -a.cos()];
+        self.menu = Some(Menu {
+            center: math::add(math::add(head, math::scale(forward, 0.9)), [0.0, -0.08, 0.0]),
+            right: [a.cos(), 0.0, -a.sin()],
+            up: [0.0, 1.0, 0.0],
+            width: 1.1,
+            image: None,
+            pointer: None,
+            last_pixel: None,
+            left: false,
+            right_button: false,
+        });
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// The window's picture while a menu is open, `window` its client size; the pointer is drawn
+    /// on it.
+    pub fn set_menu_image(&mut self, width: u32, height: u32, window: (u32, u32), mut rgba: Vec<u8>) {
+        let Some(menu) = self.menu.as_mut() else {
+            return;
+        };
+        if let Some([u, v]) = menu.pointer {
+            draw_cursor(&mut rgba, width, height, (u * width as f32) as i32, (v * height as f32) as i32);
+        }
+        self.menu_version += 1;
+        menu.image = Some(MenuImage {
+            width,
+            height,
+            window,
+            pixels: Arc::new(rgba),
+            version: self.menu_version,
+        });
+    }
+
+    /// Where the main hand's ray meets the menu's screen, 0..1 across and down.
+    fn menu_pointer(&self) -> Option<[f32; 2]> {
+        let menu = self.menu.as_ref()?;
+        let image = menu.image.as_ref()?;
+        let pose = self.input.aim[self.main_hand()]?;
+        let o = pose.orientation;
+        let origin = [pose.position.x, pose.position.y, pose.position.z];
+        let direction = math::rotate([o.x, o.y, o.z, o.w], [0.0, 0.0, -1.0]);
+        let normal = math::normalize(math::cross(menu.right, menu.up));
+        let facing = math::dot(direction, normal);
+        if facing.abs() < 1e-4 {
+            return None;
+        }
+        let t = math::dot(math::sub(menu.center, origin), normal) / facing;
+        if t < 0.0 {
+            return None;
+        }
+        let hit = math::sub(math::add(origin, math::scale(direction, t)), menu.center);
+        let height = menu.width * image.height as f32 / image.width as f32;
+        let x = math::dot(hit, menu.right) / (menu.width / 2.0);
+        let y = math::dot(hit, menu.up) / (height / 2.0);
+        if x.abs() > 1.05 || y.abs() > 1.05 {
+            return None;
+        }
+        Some([((x + 1.0) / 2.0).clamp(0.0, 1.0), ((1.0 - y) / 2.0).clamp(0.0, 1.0)])
+    }
+
+    /// The controllers as the window's mouse while a menu is open.
+    fn menu_controls(&mut self, pressed_inventory: bool) -> Vec<HostAction> {
+        let mut actions = Vec::new();
+        let pointer = self.menu_pointer();
+        let input = self.input;
+        let previous = self.previous;
+        let now = Instant::now();
+        let wheel = input.turn_stick[1];
+        let wheel_due = wheel.abs() > 0.6 && self.next_wheel.is_none_or(|at| now >= at);
+        let Some(menu) = self.menu.as_mut() else {
+            return actions;
+        };
+        menu.pointer = pointer;
+        if pressed_inventory {
+            actions.push(HostAction::Window(crate::win::Input::Escape));
+        }
+        let (Some([u, v]), Some(image)) = (pointer, menu.image.as_ref()) else {
+            return actions;
+        };
+        let x = (u * image.window.0 as f32) as i32;
+        let y = (v * image.window.1 as f32) as i32;
+        if menu.last_pixel != Some((x, y)) {
+            menu.last_pixel = Some((x, y));
+            actions.push(HostAction::Window(crate::win::Input::Move { x, y }));
+        }
+        let left = input.held(Button::Attack);
+        if left != previous.held(Button::Attack) || left != menu.left {
+            menu.left = left;
+            actions.push(HostAction::Window(crate::win::Input::Left { x, y, down: left }));
+        }
+        let right = input.held(Button::Use);
+        if right != previous.held(Button::Use) || right != menu.right_button {
+            menu.right_button = right;
+            actions.push(HostAction::Window(crate::win::Input::Right { x, y, down: right }));
+        }
+        if wheel_due {
+            self.next_wheel = Some(now + std::time::Duration::from_millis(150));
+            let notches = if wheel > 0.0 { 1 } else { -1 };
+            actions.push(HostAction::Window(crate::win::Input::Wheel { x, y, notches }));
+        } else if wheel.abs() < 0.3 {
+            self.next_wheel = None;
+        }
+        actions
     }
 
     // ---- Controls --------------------------------------------------------------------------
@@ -712,6 +915,30 @@ impl Vr {
         let previous = self.previous;
         let pressed = |b: Button| input.held(b) && !previous.held(b);
 
+        // The menu button: a short press is Escape (pause, or back out of a menu), a long one
+        // recentres.
+        let mut actions_first = Vec::new();
+        if input.held(Button::Recenter) {
+            let since = *self.menu_button_since.get_or_insert_with(Instant::now);
+            if !self.recentred_this_press && since.elapsed().as_secs_f32() > 0.6 {
+                self.recenter = true;
+                self.recentred_this_press = true;
+            }
+        } else if previous.held(Button::Recenter) {
+            if !self.recentred_this_press {
+                actions_first.push(HostAction::Window(crate::win::Input::Escape));
+            }
+            self.menu_button_since = None;
+            self.recentred_this_press = false;
+        }
+        if self.menu.is_some() {
+            self.walk = [0.0; 3];
+            let mut actions = actions_first;
+            actions.extend(self.menu_controls(pressed(Button::Inventory)));
+            return actions;
+        }
+        actions.extend(actions_first);
+
         // Turning.
         let turn = input.turn_stick[0];
         if self.config.snap_turn_degrees > 0.0 {
@@ -725,9 +952,6 @@ impl Vr {
         } else if turn.abs() > 0.15 {
             self.world_yaw =
                 math::wrap_degrees(self.world_yaw + turn * self.config.smooth_turn_speed * dt);
-        }
-        if pressed(Button::Recenter) {
-            self.recenter = true;
         }
 
         // Aiming: the player looks where the main hand (or the head) points.
@@ -1030,4 +1254,36 @@ fn create(device: usize, queue: usize, config: &Config) -> Result<Xr, String> {
         actions,
         running: false,
     })
+}
+
+/// A small arrow cursor with its tip at (`x`, `y`), into RGBA rows.
+fn draw_cursor(rgba: &mut [u8], width: u32, height: u32, x: i32, y: i32) {
+    const ARROW: [&str; 12] = [
+        "X...........",
+        "XX..........",
+        "XWX.........",
+        "XWWX........",
+        "XWWWX.......",
+        "XWWWWX......",
+        "XWWWWWX.....",
+        "XWWWWWWX....",
+        "XWWWXXXXX...",
+        "XWXWX.......",
+        "XX.XWX......",
+        "X...XX......",
+    ];
+    for (dy, row) in ARROW.iter().enumerate() {
+        for (dx, c) in row.bytes().enumerate() {
+            let color = match c {
+                b'X' => [0, 0, 0, 255],
+                b'W' => [255, 255, 255, 255],
+                _ => continue,
+            };
+            let (px, py) = (x + dx as i32, y + dy as i32);
+            if px >= 0 && py >= 0 && (px as u32) < width && (py as u32) < height {
+                let i = ((py as u32 * width + px as u32) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&color);
+            }
+        }
+    }
 }

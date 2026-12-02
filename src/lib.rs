@@ -16,6 +16,7 @@ mod input;
 mod jar;
 mod math;
 mod vr;
+mod win;
 
 use mod_api::{
     CameraPoseEvent, ClientHost, ClientTickPreEvent, FlipFrameEvent, HealthHudEvent, Hooks,
@@ -24,8 +25,7 @@ use mod_api::{
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub use hud::{HEIGHT as HUD_HEIGHT, WIDTH as HUD_WIDTH};
-pub use vr::{EYE_VIEW_IDS, EyeTarget, HudFrame, PROBE_VIEW_ID, VIEW_BASE, ViewRequest};
+pub use vr::{EYE_VIEW_IDS, EyeTarget, PROBE_VIEW_ID, Panel, VIEW_BASE, ViewRequest};
 use vr::{HostAction, Vr};
 
 static STATE: Mutex<Option<Vr>> = Mutex::new(None);
@@ -91,9 +91,9 @@ pub fn eye_encoded(eye: usize) {
     with_vr(|vr| vr.eye_encoded(eye));
 }
 
-/// The HUD panel as eye camera `camera` sees it; `need_pixels` when the mixin has no texture yet.
-pub fn hud_frame(camera: [f64; 3], need_pixels: bool) -> Option<HudFrame> {
-    with_vr(|vr| vr.hud_frame(camera, need_pixels))
+/// The panels (the HUD, or an open menu's screen) eye camera `camera` draws.
+pub fn panels(camera: [f64; 3]) -> Vec<Panel> {
+    with_vr(|vr| vr.panels(camera))
 }
 
 /// A GPU object a mixin keeps between frames (a pipeline, a buffer, a wrapped image).
@@ -220,11 +220,23 @@ struct Mod;
 impl Hooks for Mod {
     /// Once a frame, before it is drawn: wait for and begin the headset's frame.
     fn render_frame_pre(&self, host: &mut dyn ClientHost, _: &mut RenderFramePreEvent) {
-        let actions = with_vr(|vr| vr.frame_pre());
+        let open = host.current_screen().is_some();
+        let actions = with_vr(|vr| {
+            vr.set_menu_open(open);
+            vr.frame_pre()
+        });
         check_settings(host);
+        capture_menu();
         if !actions.is_empty() {
             let mut pending = lock(&PENDING);
             for action in actions {
+                // Mouse and keys for menus go to the window now, not at the next tick.
+                if let HostAction::Window(input) = action {
+                    if let Some(window) = win::window() {
+                        win::send(window, input);
+                    }
+                    continue;
+                }
                 // Only the newest aim matters.
                 if matches!(action, HostAction::Rotate { .. }) {
                     pending.retain(|a| !matches!(a, HostAction::Rotate { .. }));
@@ -269,6 +281,7 @@ impl Hooks for Mod {
                 HostAction::SelectSlot { slot } => host
                     .select_hotbar_slot(*slot)
                     .map_err(|e| format!("{e:?}")),
+                HostAction::Window(_) => Ok(()),
             };
             // Outside a world these are refused; nothing to report.
             let _ = result;
@@ -425,4 +438,25 @@ fn check_settings(host: &dyn ClientHost) {
         }
         vr.hud.set_warnings(warnings);
     });
+}
+
+/// While a menu is open in VR: the window's picture for its screen, every other frame.
+fn capture_menu() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static FRAME: AtomicU32 = AtomicU32::new(0);
+    if !with_vr(|vr| vr.active() && vr.menu_open()) {
+        return;
+    }
+    if FRAME.fetch_add(1, Ordering::Relaxed) % 2 != 0 {
+        return;
+    }
+    let Some(window) = win::window() else {
+        return;
+    };
+    let Some(size) = win::client_size(window) else {
+        return;
+    };
+    if let Some((width, height, rgba)) = win::capture(window, 1280) {
+        with_vr(|vr| vr.set_menu_image(width, height, size, rgba));
+    }
 }
